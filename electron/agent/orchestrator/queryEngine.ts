@@ -1925,6 +1925,31 @@ export class QueryEngine {
             }
           }
 
+          // 未知工具名（例如把 write_file 写成 Write）：不能交给权限引擎。那里对 undefined
+          // 工具直接返回 deny，会被包装成「用户拒绝了本次操作」，模型据此误判并放弃动作。
+          if (!activeTool) {
+            const normalized = (name: string): string => name.toLowerCase().replace(/[_\-\s]/g, '')
+            const want = normalized(activeCall.name)
+            const suggestion = this.registry
+              .all()
+              .map((tool) => ({ name: tool.name, key: normalized(tool.name) }))
+              .filter(({ key }) => key !== want && want.length > 2)
+              .map(({ name, key }) => ({
+                name,
+                rank: key.startsWith(want) || key.endsWith(want) ? 0 : key.includes(want) || want.includes(key) ? 1 : 2,
+                length: key.length
+              }))
+              .filter(({ rank }) => rank < 2)
+              .sort((a, b) => a.rank - b.rank || a.length - b.length)[0]?.name
+            results.set(c.id, {
+              content:
+                `工具不存在：${activeCall.name}${suggestion ? `（你是不是想用 ${suggestion}？）` : ''}。` +
+                '请使用工具清单里的准确名称；本次没有询问过用户，也不代表用户拒绝。',
+              isError: true
+            })
+            continue
+          }
+
           if (activeCall.name === ASK_USER_QUESTION_NAME) {
             const parsed = askUserQuestionSchema.safeParse(parseToolArguments(activeCall.arguments))
             if (!parsed.success) {
