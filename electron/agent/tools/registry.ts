@@ -127,6 +127,20 @@ const CORE_TOOL_NAMES = new Set<string>([
   INSTALL_PLUGIN_TOOL_NAME
 ])
 
+// 精简模式暴露的基础工具集（只主 Agent 使用）：读/写/找 + 终端 + 任务与提问。
+export const LEAN_MODE_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'read_file',
+  'list_dir',
+  'Glob',
+  'grep',
+  'write_file',
+  'edit_file',
+  'run_terminal_cmd',
+  'PowerShell',
+  'TodoWrite',
+  'AskUserQuestion'
+])
+
 export type DeferredToolPolicy = 'explicit' | 'non-core' | 'auto'
 
 function parseEnvAutoThreshold(): number | undefined {

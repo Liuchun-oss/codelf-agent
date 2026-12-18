@@ -19,6 +19,7 @@ import { collectUserContext, renderUserContext } from '../prompts/context/userCo
 import { collectSystemContext, renderSystemContext } from '../prompts/context/systemContext'
 import { countTokens } from './tokenCounter'
 import { isMcpToolName } from '../mcp/naming'
+import { leanSystemPromptText } from '../prompts/assembler'
 
 function filterEmpty(arr: Array<string | null | undefined>): string[] {
   return arr.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
@@ -107,56 +108,67 @@ export async function buildContextBreakdown(
 ): Promise<ContextUsageBreakdown> {
   const { ctx, toolDefs, history, fullUserContent, rawUserMessage, model, kind, contextWindow, signal } =
     input
-  const [userSnap, sysSnap] = await Promise.all([
-    collectUserContext(ctx),
-    collectSystemContext(ctx, signal)
-  ])
 
-  
-  const coreSystemText = filterEmpty([
-    getIntroSection(ctx),
-    getSystemSection(ctx),
-    getProjectLayoutSection(ctx),
-    getMemorySection(ctx)
-  ]).join('\n\n')
-  const modeGuidanceText = filterEmpty([
-    getWorkingApproachSection(ctx),
-    getDoingTasksSection(),
-    getActionsSection(),
-    getUsingToolsSection(ctx),
-    getToneAndStyleSection(),
-    getBehavioralGuidelinesSection(),
-    getMirrorsSection(ctx)
-  ]).join('\n\n')
-
-  const envText = filterEmpty([getEnvSection(ctx), getLanguageSection(ctx)]).join('\n\n')
-  const rulesText = renderUserContext(userSnap) ?? ''
-  const gitText = renderSystemContext(sysSnap) ?? ''
   const attachText = extractAttachmentPrefix(fullUserContent, rawUserMessage)
-
+  const toolCallNames = buildToolCallNameMap(history)
   // 拆分 MCP 工具定义与其余工具定义，分别计入 mcp 段与 toolDefinitions 段。
   const mcpToolDefs = toolDefs.filter((t) => isMcpToolName(t.name))
   const coreToolDefs = toolDefs.filter((t) => !isMcpToolName(t.name))
-
-  const toolCallNames = buildToolCallNameMap(history)
   // MCP 段 = MCP 工具定义 + MCP 工具结果，合并计数。
   const mcpText = filterEmpty([
     toolsPayloadText(mcpToolDefs),
     mcpResultsText(history, toolCallNames)
   ]).join('\n\n')
 
-  const segments = [
-    segment('systemPrompt', coreSystemText, model, kind),
-    segment('modeGuidance', modeGuidanceText, model, kind),
+  const tailSegments = [
     segment('toolDefinitions', toolsPayloadText(coreToolDefs), model, kind),
-    segment('mcp', mcpText, model, kind),
-    segment('rules', rulesText, model, kind),
-    segment('git', gitText, model, kind),
-    segment('environment', envText, model, kind),
+    segment('mcp', mcpText, model, kind)
+  ]
+
+  if (!ctx.leanMode) {
+    const [userSnap, sysSnap] = await Promise.all([
+      collectUserContext(ctx),
+      collectSystemContext(ctx, signal)
+    ])
+
+    tailSegments.push(
+      segment('rules', renderUserContext(userSnap) ?? '', model, kind),
+      segment('git', renderSystemContext(sysSnap) ?? '', model, kind),
+      segment('environment', filterEmpty([getEnvSection(ctx), getLanguageSection(ctx)]).join('\n\n'), model, kind)
+    )
+  }
+
+  tailSegments.push(
     segment('attachments', attachText, model, kind),
     segment('runtimeContext', input.runtimeContextText ?? '', model, kind),
     segment('conversation', historyText(history, toolCallNames), model, kind),
     segment('userMessage', rawUserMessage.trim(), model, kind)
+  )
+
+  // 精简模式只发一段式极简提示词（环境/语言已在其中），不注入模式指南、规则与 Git 快照。
+  const segments = [
+    ctx.leanMode
+      ? segment('systemPrompt', leanSystemPromptText(ctx), model, kind)
+      : segment('systemPrompt', filterEmpty([
+          getIntroSection(ctx),
+          getSystemSection(ctx),
+          getProjectLayoutSection(ctx),
+          getMemorySection(ctx)
+        ]).join('\n\n'), model, kind),
+    ...(ctx.leanMode
+      ? []
+      : [
+          segment('modeGuidance', filterEmpty([
+            getWorkingApproachSection(ctx),
+            getDoingTasksSection(),
+            getActionsSection(),
+            getUsingToolsSection(ctx),
+            getToneAndStyleSection(),
+            getBehavioralGuidelinesSection(),
+            getMirrorsSection(ctx)
+          ]).join('\n\n'), model, kind)
+        ]),
+    ...tailSegments
   ].filter((s): s is ContextUsageSegment => s != null)
 
   const totalTokens = segments.reduce((sum, s) => sum + s.tokens, 0)

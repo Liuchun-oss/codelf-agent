@@ -101,6 +101,8 @@ export default function AgentComposer(props: AgentComposerProps): JSX.Element {
   const activeProfile = useAgentStore((s) => s.activeProfile)
   const permissionMode = useAgentStore((s) => s.permissionMode)
   const setPermissionMode = useAgentStore((s) => s.setPermissionMode)
+  const leanMode = useAgentStore((s) => s.leanMode)
+  const setLeanMode = useAgentStore((s) => s.setLeanMode)
   const currentSessionId = useAgentStore((s) => s.currentSessionId)
   const sessionProfileId = useAgentStore(
     (s) => s.sessions.find((m) => m.id === s.currentSessionId)?.profileId ?? null
@@ -361,6 +363,17 @@ export default function AgentComposer(props: AgentComposerProps): JSX.Element {
                 onChange={(e) => setPermissionMode(e.target.checked ? 'acceptEdits' : 'default')}
               />
               自动审批
+            </label>
+            <label
+              className="agent-composer-toolbar-accept"
+              title="更轻量级，更省 token，但可使用的工具较少"
+            >
+              <input
+                type="checkbox"
+                checked={leanMode}
+                onChange={(e) => setLeanMode(e.target.checked)}
+              />
+              精简模式
             </label>
           </div>
           <div className="agent-composer-toolbar-right">

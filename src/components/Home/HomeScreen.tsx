@@ -59,6 +59,24 @@ function HomeAutoAccept(): JSX.Element {
   )
 }
 
+function HomeLeanMode(): JSX.Element {
+  const leanMode = useAgentStore((s) => s.leanMode)
+  const setLeanMode = useAgentStore((s) => s.setLeanMode)
+  return (
+    <label
+      className="home-composer-accept"
+      title="更轻量级，更省 token，但可使用的工具较少"
+    >
+      <input
+        type="checkbox"
+        checked={leanMode}
+        onChange={(e) => setLeanMode(e.target.checked)}
+      />
+      精简模式
+    </label>
+  )
+}
+
 export default function HomeScreen(): JSX.Element {
   const chatOpen = useUiStore((s) => s.homeChatOpen)
   const setChatOpen = useUiStore((s) => s.setHomeChatOpen)
@@ -542,6 +560,7 @@ export default function HomeScreen(): JSX.Element {
                       <CwdPicker value={pickedWs} onChange={setPickedWs} />
                       <ModelPicker />
                       <HomeAutoAccept />
+                      <HomeLeanMode />
                     </div>
                     <button
                       type="button"

@@ -48,7 +48,7 @@ import {
   mergeRoundUsageIntoTurn
 } from './usageAccum'
 import { buildPromptCacheKey, buildPromptCacheOptions } from './promptCache'
-import { buildDefaultRegistry, type ToolRegistry } from '../tools/registry'
+import { buildDefaultRegistry, LEAN_MODE_TOOL_NAMES, type ToolRegistry } from '../tools/registry'
 import { ensureMcpReady, syncMcpToolsIntoRegistry } from '../mcp/sync'
 import type { SnipHistoryRequest, Tool, ToolContext, ToolResult } from '../tools/types'
 import { ToolCallAccumulator, executeToolBatch, parseToolArguments } from '../tools/streamingExecutor'
@@ -866,6 +866,11 @@ export class QueryEngine {
   // 把一个工具调用解析为「实际要执行的工具 + 调用」。
   // 对 ExecuteExtraTool：若其目标延迟工具已被发现，则解包成对真实工具的直接调用，
   // 这样后台并发预热可以正确识别 GenerateImage 等延迟工具的 readOnly/background 属性。
+  private toolDefsForTurn(leanMode: boolean): ToolDef[] {
+    const defs = this.registry.toToolDefs()
+    return leanMode ? defs.filter((d) => LEAN_MODE_TOOL_NAMES.has(d.name)) : defs
+  }
+
   private resolveActiveCall(c: ToolCallRequest): { activeCall: ToolCallRequest; activeTool: Tool<unknown> | undefined } {
     let activeCall = c
     let activeTool = this.registry.get(c.name)
@@ -947,6 +952,7 @@ export class QueryEngine {
 
     // 越狱模式配置：ctx 组装时就要用到，故在 behavior 之前单独读一次（读的是缓存，开销可忽略）。
     const jailbreakCfg = getAgentBehaviorSettings()
+    const leanMode = payload.leanMode === true
 
     const ctx: PromptContext = {
       appName: APP_NAME,
@@ -960,6 +966,7 @@ export class QueryEngine {
       model: profile.model,
       enabledTools: this.registry.availableTools().map((t) => t.name),
       permissionMode: payload.permissionMode ?? 'default',
+      ...(leanMode ? { leanMode: true } : {}),
       ...(jailbreakCfg.jailbreakMode
         ? { jailbreak: true, jailbreakSystemPrompt: jailbreakCfg.jailbreakSystemPrompt }
         : {}),
@@ -973,7 +980,7 @@ export class QueryEngine {
     this.active = new AbortController()
     const signal = this.active.signal
 
-    let currentToolDefs: ToolDef[] = this.registry.toToolDefs()
+    let currentToolDefs: ToolDef[] = this.toolDefsForTurn(leanMode)
     const pendingToolEvents: AgentEvent[] = []
     let wakeToolEventLoop: (() => void) | undefined
     const wakePendingToolEventLoop = (): void => {
@@ -1126,7 +1133,7 @@ export class QueryEngine {
 
     // 知识库 RAG 自动注入：每轮用本轮问题检索一次知识库，渲染成带来源的上下文块。
     // 仅算一次（在工具循环外），随后合并进当前用户消息（避免独立 system 消息中断缓存前缀），不进历史。
-    const knowledgeContextBlock = await buildKnowledgeContextBlock(payload.message)
+    const knowledgeContextBlock = leanMode ? null : await buildKnowledgeContextBlock(payload.message)
     if (knowledgeContextBlock) {
       userMsg.content = `${knowledgeContextBlock}\n\n---\n\n${userMsg.content}`
     }
@@ -1138,12 +1145,14 @@ export class QueryEngine {
     // （记忆同源设计），若不隔离，群聊里其他会话往同一工作区写的项目待办/多岗位记忆
     // 会被无差别召回、污染微信对话。故微信轮次只召回「本会话自写的项目记忆 + 全局身份/偏好」。
     // 桌面端不带 channel → isolateSessionId 为 null，保持原跨会话召回行为不变。
-    const recallBlock = await buildRecallInjection({
-      query: payload.message,
-      workspaceRoot: effectiveMemoryRoot,
-      activeFile: payload.editorContext?.activeFilePath,
-      isolateSessionId: payload.channel ? (payload.sessionId || null) : null
-    })
+    const recallBlock = leanMode
+      ? null
+      : await buildRecallInjection({
+          query: payload.message,
+          workspaceRoot: effectiveMemoryRoot,
+          activeFile: payload.editorContext?.activeFilePath,
+          isolateSessionId: payload.channel ? (payload.sessionId || null) : null
+        })
     if (recallBlock) {
       userMsg.content = `${recallBlock}\n\n---\n\n${userMsg.content}`
     }
@@ -1392,11 +1401,11 @@ export class QueryEngine {
           return
         }
 
-        currentToolDefs = this.registry.toToolDefs()
-        const deferredToolsAnnouncement = buildDeferredToolsAnnouncement(this.registry)
+        currentToolDefs = this.toolDefsForTurn(leanMode)
+        const deferredToolsAnnouncement = leanMode ? null : buildDeferredToolsAnnouncement(this.registry)
         // 「当前任务焦点」边界：仅在存在历史时注入，提醒模型以最新用户指令为准，
         // 避免被历史里未收尾的旧任务带跑。每轮重建、不写入历史，对缓存前缀无影响。
-        const focusBoundaryBlock = this.visibleHistoryTurns().length > 0
+        const focusBoundaryBlock = !leanMode && this.visibleHistoryTurns().length > 0
           ? systemReminder(FOCUS_BOUNDARY_REMINDER)
           : undefined
         const assembledMessages: ChatMessage[] = [
@@ -1858,9 +1867,22 @@ export class QueryEngine {
 
         
         const results = new Map<string, ToolResult>()
+        // 精简模式：未暴露的工具直接拒绝，防止模型绕过工具表去调其它工具。
+        if (leanMode) {
+          for (const c of calls) {
+            const { activeCall } = this.resolveActiveCall(c)
+            if (!LEAN_MODE_TOOL_NAMES.has(activeCall.name)) {
+              results.set(c.id, {
+                content: `精简模式下未启用工具：${activeCall.name}。请只用当前提供的工具；若确实无法完成，请直接告知用户。`,
+                isError: true
+              })
+            }
+          }
+        }
         const parallelCalls: ToolCallRequest[] = []
         const gatedCalls: ToolCallRequest[] = []
         for (const c of calls) {
+          if (results.has(c.id)) continue
           const tool = this.registry.get(c.name)
           const verdict = this.permissionEngine.decide(
             tool,
@@ -2440,13 +2462,15 @@ export class QueryEngine {
           maxOutputTokens: profile.maxOutputTokens,
           estimateMultiplier: this.promptTokenRatio
         }),
-        runtimeContextText: [
-          dynamicContextBlock,
-          buildDeferredToolsAnnouncement(this.registry),
-          this.visibleHistoryTurns().length > 0 ? systemReminder(FOCUS_BOUNDARY_REMINDER) : undefined
-        ]
-          .filter(Boolean)
-          .join('\n\n')
+        runtimeContextText: leanMode
+          ? ''
+          : [
+              dynamicContextBlock,
+              buildDeferredToolsAnnouncement(this.registry),
+              this.visibleHistoryTurns().length > 0 ? systemReminder(FOCUS_BOUNDARY_REMINDER) : undefined
+            ]
+              .filter(Boolean)
+              .join('\n\n')
       })
     } catch {
       contextBreakdown = undefined

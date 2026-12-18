@@ -682,6 +682,9 @@ export interface AiSendPayload {
 
   permissionMode?: 'default' | 'acceptEdits'
 
+  /** 精简模式：仅主 Agent，只暴露基础工具与一段式极简系统提示词。 */
+  leanMode?: boolean
+
   sessionCwd?: string | null
 
   /**

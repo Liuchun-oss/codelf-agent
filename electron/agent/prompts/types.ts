@@ -21,6 +21,9 @@ export interface PromptContext {
   
   permissionMode?: 'default' | 'acceptEdits'
 
+  /** 精简模式：只给一段式极简系统提示词，不注入任何内置段落、动态上下文与记忆。 */
+  leanMode?: boolean
+
   /**
    * 越狱模式是否开启。开启后工具调用一律放行（含 deny 规则）、
    * 允许访问工作区外路径、PreToolUse hook 的 deny 被反写为放行。

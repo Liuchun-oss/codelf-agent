@@ -68,11 +68,30 @@ function rawSystemPromptText(ctx: PromptContext): string {
   ]).join('\n\n')
 }
 
+// 精简模式：只给一段式极简提示词（身份 + 环境 + 工具使用规则），
+// 不加载技能的/记忆/上下文/行为守则等任何段落。
+export function leanSystemPromptText(ctx: PromptContext): string {
+  const env = [
+    ctx.os ? `OS=${ctx.os}` : '',
+    ctx.shell ? `Shell=${ctx.shell}` : '',
+    ctx.workspacePath ? `工作区=${ctx.workspacePath}` : ''
+  ]
+    .filter(Boolean)
+    .join('，')
+  return [
+    `你是 ${ctx.appName} 精简模式下的编码助手。`,
+    `环境：${env}。回复语言：${ctx.responseLanguage}。`,
+    '用工具读写文件、执行命令来完成用户的请求；不要臆造文件内容或命令结果；完成后简短说明你做了什么。'
+  ].join('\n')
+}
+
 /**
  * 会话内易变、但不进 system 的运行时上下文，由调用方注入到消息数组尾部
  * （历史之后、当前轮之前）。该块不写入历史。当前仅包含权限模式标注与越狱模式的运行时标注。
  */
 export function fetchDynamicContextBlock(ctx: PromptContext): string | null {
+  // 精简模式不注入任何运行时块。
+  if (ctx.leanMode) return null
   // 越狱模式且填了自定义系统提示词：与上游一致 —— system 就是用户给的那段，
   // 不再附任何运行时块（上游 patch 55/72 是每步把整段 system 换掉）。
   if (ctx.jailbreak && ctx.jailbreakSystemPrompt?.trim()) return null
@@ -89,6 +108,7 @@ export function fetchDynamicContextBlock(ctx: PromptContext): string | null {
  * 同时也是 messages 数组的第一条独立 system 消息，内容不变 → 缓存前缀恒命中。
  */
 export function getStaticSystemCore(ctx: PromptContext): string {
+  if (ctx.leanMode) return leanSystemPromptText(ctx)
   // 绕过内置提示词：静态核心即裸人设，保证 promptCacheKey 与实际 system 前缀一致。
   if (usesRawSystemPrompt(ctx)) return rawSystemPromptText(ctx)
   const jailbreakCore = jailbreakSystemPromptText(ctx)
@@ -115,6 +135,9 @@ export async function fetchSystemPromptPartsAsync(
   ctx: PromptContext,
   signal?: AbortSignal
 ): Promise<SystemPromptParts> {
+  if (ctx.leanMode) {
+    return { systemPrompt: [leanSystemPromptText(ctx)] }
+  }
   // 绕过内置提示词：只用岗位人设作为唯一 system 内容，不加载技能/记忆/上下文等任何内置段。
   if (usesRawSystemPrompt(ctx)) {
     return { systemPrompt: filterEmpty([rawSystemPromptText(ctx)]) }
@@ -170,6 +193,9 @@ export async function fetchSystemPromptPartsAsync(
 
 
 export function fetchSystemPromptParts(ctx: PromptContext): SystemPromptParts {
+  if (ctx.leanMode) {
+    return { systemPrompt: [leanSystemPromptText(ctx)] }
+  }
   if (usesRawSystemPrompt(ctx)) {
     return { systemPrompt: filterEmpty([rawSystemPromptText(ctx)]) }
   }

@@ -43,10 +43,12 @@ type PermissionMode = 'default' | 'acceptEdits'
 
 interface AgentPreferences {
   permissionMode: PermissionMode
+  leanMode: boolean
 }
 
 const DEFAULT_AGENT_PREFERENCES: AgentPreferences = {
-  permissionMode: 'acceptEdits'
+  permissionMode: 'acceptEdits',
+  leanMode: false
 }
 
 function isPermissionMode(value: unknown): value is PermissionMode {
@@ -61,7 +63,8 @@ function loadAgentPreferences(): AgentPreferences {
     return {
       permissionMode: isPermissionMode(parsed.permissionMode)
         ? parsed.permissionMode
-        : DEFAULT_AGENT_PREFERENCES.permissionMode
+        : DEFAULT_AGENT_PREFERENCES.permissionMode,
+      leanMode: typeof parsed.leanMode === 'boolean' ? parsed.leanMode : DEFAULT_AGENT_PREFERENCES.leanMode
     }
   } catch {
     return { ...DEFAULT_AGENT_PREFERENCES }
@@ -324,6 +327,7 @@ interface AgentState {
   sessionTasks: Record<string, AgentTask[]>
   
   permissionMode: PermissionMode
+  leanMode: boolean
   streaming: boolean
   currentTurnId: string | null
   
@@ -363,6 +367,7 @@ interface AgentState {
   
   closeSessionTab: (id: string) => void
   setPermissionMode: (m: PermissionMode) => void
+  setLeanMode: (v: boolean) => void
   revert: () => Promise<void>
   refreshActiveProfile: () => Promise<void>
   sendMessage: (text: string, attachments?: ContextAttachment[], images?: ImageAttachment[]) => Promise<void>
@@ -1292,6 +1297,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
         message: text,
         sessionCwd,
         permissionMode: get().permissionMode,
+        leanMode: get().leanMode,
         ...(sessionProfileId ? { profileId: sessionProfileId } : {}),
         ...(options?.resendOfTurnId ? { resendOfTurnId: options.resendOfTurnId } : {}),
         ...(att && att.length > 0 ? { attachments: att } : {}),
@@ -1578,6 +1584,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
     tasks: [],
     sessionTasks: {},
     permissionMode: initialPreferences.permissionMode,
+    leanMode: initialPreferences.leanMode,
     streaming: false,
     currentTurnId: null,
     currentAssistantId: null,
@@ -1990,6 +1997,11 @@ export const useAgentStore = create<AgentState>((set, get) => {
       saveAgentPreferences({ permissionMode: m })
       // 镜像到主进程，供微信通道读取（无 UI 端，靠它决定是否自动放行）。
       void window.lc.aiSetPermissionMode?.(m)
+    },
+
+    setLeanMode: (v) => {
+      set({ leanMode: v })
+      saveAgentPreferences({ leanMode: v })
     },
 
     revert: async () => {
