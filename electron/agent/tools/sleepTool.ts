@@ -4,6 +4,10 @@ import { SLEEP_DESCRIPTION, SLEEP_NAME } from '../prompts/tools/sleep'
 
 const MAX_SLEEP_MS = 5 * 60 * 1000
 
+function formatSeconds(ms: number): string {
+  return `${Number((ms / 1000).toFixed(1))}s`
+}
+
 const sleepSchema = z.object({
   duration_ms: z.number().int().min(1).max(MAX_SLEEP_MS).describe('How long to wait in milliseconds'),
   reason: z.string().max(300).optional().describe('Why the wait is useful')
@@ -42,7 +46,7 @@ export const sleepTool: Tool<SleepInput> = {
     const started = Date.now()
     const result = await wait(input.duration_ms, ctx.signal)
     const elapsed = Date.now() - started
-    if (result === 'aborted') return { content: `Sleep cancelled after ${elapsed}ms`, isError: true }
-    return { content: `Slept for ${elapsed}ms${input.reason ? ` (${input.reason})` : ''}` }
+    if (result === 'aborted') return { content: `Sleep cancelled after ${formatSeconds(elapsed)}`, isError: true }
+    return { content: `Slept for ${formatSeconds(elapsed)}${input.reason ? ` (${input.reason})` : ''}` }
   }
 }

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import type { AgentBehaviorSettings } from '@shared/agentSettings'
 import { AGENT_BEHAVIOR_BOUNDS, DEFAULT_AGENT_BEHAVIOR } from '@shared/agentSettings'
 import type { KnowledgeBase } from '@/types'
+import { useAgentStore } from '@/stores/agentStore'
 import { SettingsGroup, SettingsRow, SettingsSwitch } from './SettingsRow'
 
 function clampInt(raw: string, min: number, max: number, fallback: number): number {
@@ -62,7 +63,7 @@ export default function AgentBehaviorSettingsSection(): JSX.Element {
       <SettingsGroup label="越狱模式（总开关）">
         <SettingsRow
           title="开启越狱模式"
-          description="总开关。关闭时下面「清洗」「演练台」两栏全部不生效，行为与应用原版一致。开启即生效，无需任何额外配置：工具调用一律放行（连你配置的 deny 规则、PreToolUse hook 的拒绝一起旁路），允许读写工作区之外的任意路径，子 Agent 同样生效。每次调用仍写入审计日志。"
+          description="总开关。关闭时下面「清洗」「演练台」两栏全部不生效，行为与应用原版一致。开启即生效，无需任何额外配置：工具调用一律放行（连你配置的 deny 规则、PreToolUse hook 的拒绝一起旁路），允许读写工作区之外的任意路径，子 Agent 同样生效。每次调用仍写入审计日志。越狱模式与精简模式二选一，开启本开关会自动关闭精简模式。"
           control={
             <SettingsSwitch
               checked={settings.jailbreakMode}
@@ -70,6 +71,8 @@ export default function AgentBehaviorSettingsSection(): JSX.Element {
               onChange={(v) => {
                 setSettings((s) => (s ? { ...s, jailbreakMode: v } : s))
                 void save({ jailbreakMode: v })
+                // 精简模式与越狱模式二选一：开启越狱模式时自动关闭精简模式。
+                if (v) useAgentStore.getState().setLeanMode(false)
               }}
             />
           }

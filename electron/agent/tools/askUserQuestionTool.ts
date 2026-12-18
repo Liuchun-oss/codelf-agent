@@ -46,11 +46,10 @@ export type AskUserQuestionInput = z.infer<typeof askUserQuestionSchema>
 export const askUserQuestionTool: Tool<AskUserQuestionInput> = {
   name: ASK_USER_QUESTION_NAME,
   description: [
-    'Asks the user one or more structured multiple-choice questions to gather information, clarify ambiguity, understand preferences, make decisions, or offer choices.',
-    'Use this tool when you need to ask the user questions during execution: gather user preferences or requirements, clarify ambiguous instructions, get decisions on implementation choices as you work, or offer choices about what direction to take.',
-    'Each question has 2-4 options, optional multiSelect, and the UI always lets the user choose Other/custom text.',
-    'If you recommend a specific option, make that the first option in the list and add "(Recommended)" at the end of the label.',
-    'Use the optional preview field on options when presenting concrete artifacts that users need to visually compare, such as UI mockups, code snippets, diagram variations, or configuration examples. Do not use previews for simple preference questions where labels and descriptions suffice.'
+    'Ask the user 1-4 structured multiple-choice questions (2-4 options each, optional multiSelect; the UI always offers Other/custom text).',
+    'Use it during execution to clarify ambiguity, gather preferences or requirements, or get a decision on implementation choices.',
+    'If you recommend an option, list it first and add "(Recommended)" at the end of the label.',
+    'Optional option "preview" shows artifacts to compare (mockups, code, configs); skip previews for simple preference questions.'
   ].join(' '),
   schema: askUserQuestionSchema,
   readOnly: true,

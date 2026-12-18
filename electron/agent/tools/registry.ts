@@ -127,7 +127,7 @@ const CORE_TOOL_NAMES = new Set<string>([
   INSTALL_PLUGIN_TOOL_NAME
 ])
 
-// 精简模式暴露的基础工具集（只主 Agent 使用）：读/写/找 + 终端 + 任务与提问。
+// 精简模式暴露的基础工具集（只主 Agent 使用）：读/写/找 + 诊断 + 终端（含后台任务）+ 等待 + 任务与提问。
 export const LEAN_MODE_TOOL_NAMES: ReadonlySet<string> = new Set([
   'read_file',
   'list_dir',
@@ -135,8 +135,15 @@ export const LEAN_MODE_TOOL_NAMES: ReadonlySet<string> = new Set([
   'grep',
   'write_file',
   'edit_file',
+  'delete_file',
+  'get_diagnostics',
   'run_terminal_cmd',
   'PowerShell',
+  'StartTerminalTask',
+  'ReadTerminalTask',
+  'WriteTerminalTask',
+  'StopTerminalTask',
+  'Sleep',
   'TodoWrite',
   'AskUserQuestion'
 ])

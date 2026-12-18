@@ -99,8 +99,6 @@ export default function AgentComposer(props: AgentComposerProps): JSX.Element {
   } = props
 
   const activeProfile = useAgentStore((s) => s.activeProfile)
-  const permissionMode = useAgentStore((s) => s.permissionMode)
-  const setPermissionMode = useAgentStore((s) => s.setPermissionMode)
   const leanMode = useAgentStore((s) => s.leanMode)
   const setLeanMode = useAgentStore((s) => s.setLeanMode)
   const currentSessionId = useAgentStore((s) => s.currentSessionId)
@@ -355,18 +353,7 @@ export default function AgentComposer(props: AgentComposerProps): JSX.Element {
             </div>
             <label
               className="agent-composer-toolbar-accept"
-              title="自动审批文件修改和普通终端命令；危险操作仍需确认"
-            >
-              <input
-                type="checkbox"
-                checked={permissionMode === 'acceptEdits'}
-                onChange={(e) => setPermissionMode(e.target.checked ? 'acceptEdits' : 'default')}
-              />
-              自动审批
-            </label>
-            <label
-              className="agent-composer-toolbar-accept"
-              title="更轻量级，更省 token，但可使用的工具较少"
+              title="精简模式：只保留读/写/删文件、搜索、终端与后台任务、诊断、待办、提问等基础工具；系统提示词换成一段式极简文本，不注入记忆、技能、项目规则、知识库检索和延迟工具公告，显著减少 token 消耗。适合简单任务或小模型，复杂任务建议关闭。仅对桌面主 Agent 生效，不影响子 Agent、群聊和微信。开启后会自动关闭越狱模式（两者二选一）。"
             >
               <input
                 type="checkbox"

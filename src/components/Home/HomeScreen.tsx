@@ -34,38 +34,13 @@ function greeting(): string {
 
 const COMPOSER_MAX_HEIGHT = 220
 
-/**
- * 对话壳（Codex 桌面版形态）：左侧常驻侧栏（新对话 + 对话列表 + 设置/IDE 入口），
- * 右侧主区在「新对话落地页」与「当前对话」之间切换——首页不再是独立页面。
- */
-/**
- * 落地页底部自动审批复选框（与 AgentComposer 中保持一致）
- */
-function HomeAutoAccept(): JSX.Element {
-  const permissionMode = useAgentStore((s) => s.permissionMode)
-  const setPermissionMode = useAgentStore((s) => s.setPermissionMode)
-  return (
-    <label
-      className="home-composer-accept"
-      title="自动审批文件修改和普通终端命令；危险操作仍需确认"
-    >
-      <input
-        type="checkbox"
-        checked={permissionMode === 'acceptEdits'}
-        onChange={(e) => setPermissionMode(e.target.checked ? 'acceptEdits' : 'default')}
-      />
-      自动审批
-    </label>
-  )
-}
-
 function HomeLeanMode(): JSX.Element {
   const leanMode = useAgentStore((s) => s.leanMode)
   const setLeanMode = useAgentStore((s) => s.setLeanMode)
   return (
     <label
       className="home-composer-accept"
-      title="更轻量级，更省 token，但可使用的工具较少"
+      title="精简模式：只保留读/写/删文件、搜索、终端与后台任务、诊断、待办、提问等基础工具；系统提示词换成一段式极简文本，不注入记忆、技能、项目规则、知识库检索和延迟工具公告，显著减少 token 消耗。适合简单任务或小模型，复杂任务建议关闭。仅对桌面主 Agent 生效，不影响子 Agent、群聊和微信。开启后会自动关闭越狱模式（两者二选一）。"
     >
       <input
         type="checkbox"
@@ -77,6 +52,10 @@ function HomeLeanMode(): JSX.Element {
   )
 }
 
+/**
+ * 对话壳（Codex 桌面版形态）：左侧常驻侧栏（新对话 + 对话列表 + 设置/IDE 入口），
+ * 右侧主区在「新对话落地页」与「当前对话」之间切换——首页不再是独立页面。
+ */
 export default function HomeScreen(): JSX.Element {
   const chatOpen = useUiStore((s) => s.homeChatOpen)
   const setChatOpen = useUiStore((s) => s.setHomeChatOpen)
@@ -559,7 +538,6 @@ export default function HomeScreen(): JSX.Element {
                     <div className="home-composer-pickers">
                       <CwdPicker value={pickedWs} onChange={setPickedWs} />
                       <ModelPicker />
-                      <HomeAutoAccept />
                       <HomeLeanMode />
                     </div>
                     <button

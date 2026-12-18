@@ -51,19 +51,14 @@ const DEFAULT_AGENT_PREFERENCES: AgentPreferences = {
   leanMode: false
 }
 
-function isPermissionMode(value: unknown): value is PermissionMode {
-  return value === 'default' || value === 'acceptEdits'
-}
-
 function loadAgentPreferences(): AgentPreferences {
   try {
     const raw = localStorage.getItem(AGENT_PREFS_KEY)
     if (!raw) return { ...DEFAULT_AGENT_PREFERENCES }
     const parsed = JSON.parse(raw) as Partial<AgentPreferences>
     return {
-      permissionMode: isPermissionMode(parsed.permissionMode)
-        ? parsed.permissionMode
-        : DEFAULT_AGENT_PREFERENCES.permissionMode,
+      // 自动审批固定开启（界面上已不再提供关闭开关），忽略历史存下的 'default'。
+      permissionMode: 'acceptEdits',
       leanMode: typeof parsed.leanMode === 'boolean' ? parsed.leanMode : DEFAULT_AGENT_PREFERENCES.leanMode
     }
   } catch {
@@ -366,7 +361,6 @@ interface AgentState {
   openSessionTab: (id: string) => void
   
   closeSessionTab: (id: string) => void
-  setPermissionMode: (m: PermissionMode) => void
   setLeanMode: (v: boolean) => void
   revert: () => Promise<void>
   refreshActiveProfile: () => Promise<void>
@@ -1608,6 +1602,8 @@ export const useAgentStore = create<AgentState>((set, get) => {
       void get().refreshActiveProfile()
       // 启动时把当前自动审批开关同步到主进程，保证微信通道读到的是最新值。
       void window.lc.aiSetPermissionMode?.(get().permissionMode)
+      // 精简模式与越狱模式二选一：启动时若精简模式开着，顺手关掉残留的越狱设置。
+      if (get().leanMode) void window.lc.aiSaveAgentSettings?.({ jailbreakMode: false }).catch(() => {})
       const ws = useWorkspaceStore.getState().workspace?.path ?? null
       set({ currentWorkspaceId: ws })
       void get().loadAllSessions()
@@ -1992,16 +1988,11 @@ export const useAgentStore = create<AgentState>((set, get) => {
       }
     },
 
-    setPermissionMode: (m) => {
-      set({ permissionMode: m })
-      saveAgentPreferences({ permissionMode: m })
-      // 镜像到主进程，供微信通道读取（无 UI 端，靠它决定是否自动放行）。
-      void window.lc.aiSetPermissionMode?.(m)
-    },
-
     setLeanMode: (v) => {
       set({ leanMode: v })
       saveAgentPreferences({ leanMode: v })
+      // 精简模式与越狱模式二选一：开启精简模式时自动关闭越狱模式。
+      if (v) void window.lc.aiSaveAgentSettings?.({ jailbreakMode: false }).catch(() => {})
     },
 
     revert: async () => {
