@@ -376,6 +376,7 @@ app.on('before-quit', (e) => {
     void import('../services/semantic/embedService').then((m) => m.shutdownEmbedWorker()).catch(() => {})
     void import('../services/knowledge/embedService').then((m) => m.shutdownKnowledgeEmbedWorker()).catch(() => {})
     void import('../services/knowledge/store').then((m) => m.closeStore()).catch(() => {})
+    void import('../services/desktopDriver/cuaClient').then((m) => m.shutdownCuaDriver()).catch(() => {})
     app.quit()
   })
 })

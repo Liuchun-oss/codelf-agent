@@ -23,7 +23,7 @@ export const DESKTOP_LAUNCH_APP_DESCRIPTION = `Launch a local desktop applicatio
 Use this to start controlling the computer: opening an installed program so you can later inspect its windows, click controls, type text, or screenshot it.
 
 Behavior:
-- Windows: launches via Start-Process. "app" can be an executable name on PATH (e.g. "notepad"), a full path, or an app registered name.
+- Windows: launches via the desktop driver. "app" can be an executable name on PATH (e.g. "notepad"), a full path, or a packaged-app AUMID (e.g. "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App").
 - macOS: launches via "open -a". "app" is the application name (e.g. "TextEdit") or a path.
 - Returns a sessionId that subsequent Desktop* tools require, plus the launched processId.
 
@@ -60,8 +60,8 @@ Use this to understand a window's structure and find elements to click or fill, 
 Usage:
 - "windowId" comes from DesktopGetWindow.
 - When available, the result starts with high-signal context lines you should read first: "Focused:" (the currently focused control), "Selected text:" (highlighted text), and "Document text:" (the focused editor/field's content). Check these before scanning the control list — they often answer "where is the cursor / what is selected / what's in the box".
-- Then a list of controls; each line has a stable ref like [ref=n12] or a semantic [ref=a:chat_input_field], its role, name, and flags. Leading indentation reflects the nesting depth in the UI tree (a child is indented under its container), so you can tell which controls belong to which panel/group. Flags: "actionable" (clickable), "editable" (accepts text), "disabled" (greyed out — clicking usually has no effect, satisfy its precondition first, e.g. type content before a disabled Send button enables). When available, @(x,y) gives the control's client-area center coordinate.
-- Pass the bare ref (e.g. "n12" or "a:chat_input_field") to DesktopClick or DesktopType. Refs starting with "a:" are stable platform AutomationIds and remain valid even if the layout shifts; plain "n" refs are positional and can drift, so re-snapshot if the tree changed. Pass the @(x,y) coordinate to DesktopMouse/DesktopDrag for free-form clicking or dragging.
+- Then a list of controls; each line has a ref like [ref=s0000002a:12] (an element token bound to this snapshot), its role, name, and flags. Leading indentation reflects the nesting depth in the UI tree (a child is indented under its container), so you can tell which controls belong to which panel/group. Flags: "actionable" (clickable), "editable" (accepts text), "disabled" (greyed out — clicking usually has no effect, satisfy its precondition first, e.g. type content before a disabled Send button enables). When available, @(x,y) gives the control's center in window-screenshot pixels (same space as DesktopScreenshot output).
+- Pass the bare ref (e.g. "s0000002a:12") to DesktopClick or DesktopType. Tokens belong to one snapshot: a newer DesktopSnapshot of the same window invalidates older refs (stale_element_token) — re-snapshot after the UI changed. Pass the @(x,y) coordinate to DesktopMouse/DesktopDrag for free-form clicking or dragging.
 - This is read-only and a point-in-time snapshot, NOT a live view. Treat it as expensive: snapshot once, batch several actions, then snapshot again only to verify or after the layout/focus/modality likely changed.`
 
 export const DESKTOP_CLICK_DESCRIPTION = `Click a control inside a window.
@@ -84,9 +84,9 @@ export const DESKTOP_MOUSE_DESCRIPTION = `Click at an arbitrary coordinate insid
 Use this for free-form clicking when DesktopSnapshot has no usable control ref: canvases, custom-drawn UIs, maps, games, image editors.
 
 Coordinates:
-- "x"/"y" are pixels relative to the TARGET WINDOW's client area (top-left = 0,0), not the whole screen.
-- By default you can pass the pixel coordinates you read directly off the most recent DesktopScreenshot of this window — even if that screenshot was downscaled. The tool auto-maps them back using the screenshot's scale. Set "coordinateSpace":"client" if you already have true client-area pixels (e.g. from DesktopSnapshot @(x,y)).
-- Tip: DesktopSnapshot exposes control bounds you can aim at; or use DesktopScreenshot to eyeball a position.
+- "x"/"y" are pixels of the target window's screenshot returned by DesktopScreenshot (top-left of the screenshot = 0,0), not the whole screen.
+- Pass the pixel coordinates you read directly off the most recent DesktopScreenshot (or the @(x,y) shown by DesktopSnapshot) — the tool maps them to the driver's coordinate space.
+- Tip: use DesktopScreenshot to eyeball a position.
 
 Behavior:
 - "button": "left" (default), "right", or "middle".
@@ -126,7 +126,7 @@ Use this for shortcuts and special keys that DesktopType cannot express: copy/pa
 Usage:
 - "combo" is a "+"-joined chord, case-insensitive. Modifiers: ctrl, alt, shift, win/cmd. Examples: "ctrl+c", "ctrl+v", "ctrl+s", "alt+tab", "enter", "esc", "tab", "f5", "ctrl+shift+esc", "up".
 - Special key names: enter/return, esc/escape, tab, space, backspace, delete, home, end, pageup, pagedown, up, down, left, right, f1..f12.
-- The target window is brought to front first. On macOS the "win" modifier maps to Command.
+- The target window is brought to front first only when mode is "real"; default delivery is background (no focus steal). On macOS the "win" modifier maps to Command.
 - "windowId" selects the target window; "mode" mirrors the mouse tools.
 - To type literal text into a field, use DesktopType instead.`
 
@@ -136,7 +136,7 @@ The image is also sent to the model ONLY when the active model has image input (
 
 Usage:
 - "windowId" comes from DesktopGetWindow.
-- "maxDimension" (optional) caps the screenshot's longest side in pixels and downscales to it, lowering vision-token cost (e.g. 1280). Coordinates you read off the downscaled image can be passed straight to DesktopMouse/DesktopDrag/DesktopScroll — they auto-map back to true client pixels.
+- "maxDimension" (optional) caps the screenshot's longest side in pixels and downscales to it, lowering vision-token cost (e.g. 1280). Coordinates you read off the image can be passed straight to DesktopMouse/DesktopDrag/DesktopScroll.
 - macOS requires Screen Recording permission.
 - This is read-only.`
 

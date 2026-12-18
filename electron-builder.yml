@@ -90,6 +90,13 @@ win:
     - "!node_modules/onnxruntime-node/bin/napi-v6/darwin/**"
     - "!node_modules/onnxruntime-node/bin/napi-v6/linux/**"
     - "!node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/**"
+  extraResources:
+    - from: resources/cua-driver/win32-x64
+      to: cua-driver
+    - from: resources/cua-driver/LICENSE.md
+      to: cua-driver/LICENSE.md
+    - from: resources/cua-driver/VERSION.txt
+      to: cua-driver/VERSION.txt
 
 mac:
   target:

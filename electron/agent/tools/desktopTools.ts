@@ -331,7 +331,7 @@ export const desktopSnapshotTool: Tool<z.infer<typeof windowActionSchema>> = {
         return { content: ctxBlock ? `${ctxBlock}(未发现可交互控件)` : '(未发现可交互控件)' }
       }
       return {
-        content: `${ctxBlock}UI components (use the bare ref like "n12" with DesktopClick/DesktopType; @(x,y) is the client-area center you can pass to DesktopMouse/DesktopDrag):\n${lines.join('\n')}`,
+        content: `${ctxBlock}UI components (use the bare ref like "s0000002a:12" with DesktopClick/DesktopType; @(x,y) is the center in screenshot pixels you can pass to DesktopMouse/DesktopDrag; a newer DesktopSnapshot invalidates older refs):\n${lines.join('\n')}`,
         truncated: snap.truncated
       }
     } catch (e) {
@@ -343,7 +343,7 @@ export const desktopSnapshotTool: Tool<z.infer<typeof windowActionSchema>> = {
 const clickSchema = z.object({
   sessionId: z.string().min(1).describe('Desktop session id'),
   windowId: z.string().min(1).describe('Window id from DesktopGetWindow'),
-  ref: z.string().min(1).describe('Element ref from DesktopSnapshot (e.g. "n12")')
+  ref: z.string().min(1).describe('Element ref from DesktopSnapshot (e.g. "s0000002a:12")')
 })
 type ClickInput = z.infer<typeof clickSchema>
 

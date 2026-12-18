@@ -211,8 +211,16 @@ let cached: DesktopDriver | null = null
 export async function getDesktopDriver(): Promise<DesktopDriver> {
   if (cached) return cached
   if (process.platform === 'win32') {
-    const { WindowsDesktopDriver } = await import('./windows')
-    cached = new WindowsDesktopDriver()
+    // 默认使用内置的 cua-driver 后端（后台 UIA 投递、快照绑定 element_token）；
+    // 找不到可执行文件或显式指定 legacy 时回退到旧的 PowerShell + .NET UIA 驱动。
+    const { isCuaDriverAvailable } = await import('./cuaClient')
+    if (process.env.CODELF_DESKTOP_BACKEND !== 'legacy' && isCuaDriverAvailable()) {
+      const { CuaWindowsDriver } = await import('./cuaWindows')
+      cached = new CuaWindowsDriver()
+    } else {
+      const { WindowsDesktopDriver } = await import('./windows')
+      cached = new WindowsDesktopDriver()
+    }
   } else if (process.platform === 'darwin') {
     const { MacosDesktopDriver } = await import('./macos')
     cached = new MacosDesktopDriver()
