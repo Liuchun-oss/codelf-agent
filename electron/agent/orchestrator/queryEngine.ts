@@ -68,7 +68,7 @@ import {
 import { isPathDirty } from '../../services/editorSnapshot'
 import { currentShellName } from '../../services/headlessTerminal'
 import { FileChangeBroker } from './fileChangeBroker'
-import { UserQuestionBroker } from './userQuestionBroker'
+import { USER_QUESTION_TIMEOUT_MS, UserQuestionBroker } from './userQuestionBroker'
 import { TurnCheckpoint } from './checkpoint'
 import { FileChangeHistory } from './fileChangeHistory'
 import { writeTextFile } from '../../services/fsService'
@@ -1964,7 +1964,7 @@ export class QueryEngine {
               question: parsed.data.questions.map((q) => q.question).join('\n'),
               structuredQuestions: parsed.data.questions
             }
-            const response = await this.userQuestionBroker.wait(requestId, signal)
+            const response = await this.userQuestionBroker.wait(requestId, signal, USER_QUESTION_TIMEOUT_MS)
             yield {
               type: 'user_question_resolved',
               turnId,
@@ -1972,7 +1972,8 @@ export class QueryEngine {
               answer: response.answer,
               answers: response.answers,
               annotations: response.annotations,
-              cancelled: response.cancelled
+              cancelled: response.cancelled,
+              timedOut: response.timedOut
             }
             const answers = response.answers ?? {}
             const questionAnnotations = response.annotations ?? {}
@@ -1985,9 +1986,11 @@ export class QueryEngine {
               })
               .join(', ')
             results.set(c.id, {
-              content: response.cancelled
-                ? '用户取消了回答（user_question_cancelled）'
-                : `User has answered your questions: ${answersText || response.answer}. You can now continue with the user's answers in mind.`,
+              content: response.timedOut
+                ? '用户超过 5 分钟未回复（用户暂时离开）。请自行决定选项并继续执行，不要再询问用户。'
+                : response.cancelled
+                  ? '用户取消了回答（user_question_cancelled）'
+                  : `User has answered your questions: ${answersText || response.answer}. You can now continue with the user's answers in mind.`,
               isError: response.cancelled
             })
             continue
@@ -2007,18 +2010,21 @@ export class QueryEngine {
               question: parsed.data.question,
               suggestions: parsed.data.suggestions
             }
-            const response = await this.userQuestionBroker.wait(requestId, signal)
+            const response = await this.userQuestionBroker.wait(requestId, signal, USER_QUESTION_TIMEOUT_MS)
             yield {
               type: 'user_question_resolved',
               turnId,
               requestId,
               answer: response.answer,
-              cancelled: response.cancelled
+              cancelled: response.cancelled,
+              timedOut: response.timedOut
             }
             results.set(c.id, {
-              content: response.cancelled
-                ? '用户取消了回答（user_question_cancelled）'
-                : `用户回答：${response.answer}`,
+              content: response.timedOut
+                ? '用户超过 5 分钟未回复（用户暂时离开）。请自行决定并继续执行，不要再询问用户。'
+                : response.cancelled
+                  ? '用户取消了回答（user_question_cancelled）'
+                  : `用户回答：${response.answer}`,
               isError: response.cancelled
             })
             continue

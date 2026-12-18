@@ -248,7 +248,9 @@ export default function UserQuestionPrompt({ msg }: { msg: ChatMessageView }): J
   if (!pending) {
     return (
       <div className={`agent-question-resolved ${msg.questionStatus ?? 'answered'}`}>
-        <div className="agent-question-resolved-title">{msg.questionStatus === 'cancelled' ? '已取消' : '已回复'}</div>
+        <div className="agent-question-resolved-title">
+          {msg.questionTimedOut ? '超时未回复，已由 AI 自行决定' : msg.questionStatus === 'cancelled' ? '已取消' : '已回复'}
+        </div>
         {msg.questionAnswers ? (
           <div className="agent-question-answer">
             {Object.entries(msg.questionAnswers).map(([question, value]) => (

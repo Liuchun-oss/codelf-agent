@@ -266,6 +266,7 @@ export interface ChatMessageView {
   structuredQuestions?: import('@shared/agentTypes').AskUserQuestionItem[]
   questionAnswer?: string
   questionAnswers?: Record<string, string>
+  questionTimedOut?: boolean
   
   filePath?: string
   fileDiff?: string
@@ -990,7 +991,8 @@ function reduceSessionEvent(rt: SessionRuntime, event: AgentEvent): SessionRunti
                 ...m,
                 questionStatus: event.cancelled ? ('cancelled' as const) : ('answered' as const),
                 questionAnswer: event.answer,
-                questionAnswers: event.answers
+                questionAnswers: event.answers,
+                questionTimedOut: event.timedOut
               }
             : m
         )

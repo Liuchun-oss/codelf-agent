@@ -281,6 +281,7 @@ export type AgentEvent =
       answers?: Record<string, string>
       annotations?: AskUserQuestionAnnotations
       cancelled?: boolean
+      timedOut?: boolean
     }
   | {
       type: 'permission_resolved'
@@ -348,6 +349,8 @@ export interface UserQuestionResponse {
   answers?: Record<string, string>
   annotations?: AskUserQuestionAnnotations
   cancelled?: boolean
+  // 用户在超时时间内没有回复，已由系统自动回填（不是用户取消）。
+  timedOut?: boolean
 }
 
 export interface PermissionResponse {
