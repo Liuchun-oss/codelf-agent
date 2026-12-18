@@ -10,7 +10,7 @@ import type {
   McpServerConfig,
   McpToolSummary
 } from '@shared/mcpTypes'
-import { isStdioConfig, transportTypeOf } from '@shared/mcpTypes'
+import { isStdioConfig, transportTypeOf, MCP_TIMEOUT_MAX_MS } from '@shared/mcpTypes'
 import type { ResolvedMcpServer } from './config'
 import { resolveMcpServers } from './config'
 import { MCP_CLIENT_NAME, APP_VERSION } from '@shared/appConfig'
@@ -18,7 +18,7 @@ import { buildMcpToolName } from './naming'
 import { transformToolResult, transformResourceResult, transformPromptResult } from './resultTransform'
 
 const CONNECT_TIMEOUT_MS = 30_000
-const CALL_TIMEOUT_MS = 120_000
+const CALL_TIMEOUT_MS = 300_000
 
 export interface McpDiscoveredTool {
   qualifiedName: string
@@ -92,6 +92,28 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
       }
     )
   })
+}
+
+// 单个 server 的调用超时：配置优先，否则用内置默认值。
+function callTimeoutOf(config: McpServerConfig): number {
+  return config.timeoutMs ?? CALL_TIMEOUT_MS
+}
+
+// 超时不等于失败：重型 server（Ghidra 首次全量分析等）的请求在服务端仍在执行，
+// 只是客户端先放弃。必须把这一点说清楚，否则调用方会把它当成工具损坏而放弃正确路线。
+function isTimeoutError(e: unknown): boolean {
+  const code = (e as { code?: unknown } | null)?.code
+  if (code === -32001) return true
+  const message = e instanceof Error ? e.message : typeof e === 'string' ? e : ''
+  return message.includes('超时') || /timed out|timeout/i.test(message)
+}
+
+function timeoutHint(serverName: string, ms: number, label: string): string {
+  return (
+    `${label} 超时（${ms}ms）。注意：这不代表失败——请求可能仍在 server 端继续执行` +
+    `（例如首次全量分析）。可稍后重试同一调用；若反复超时，给该 server 的配置加大 ` +
+    `timeoutMs（"${serverName}" 当前 ${ms}，上限 ${MCP_TIMEOUT_MAX_MS}）。`
+  )
 }
 
 class McpManager {
@@ -267,13 +289,23 @@ class McpManager {
       return { text: `MCP server "${serverName}" 未连接`, isError: true, images: [] }
     }
     try {
+      const timeout = callTimeoutOf(conn.config)
+      const label = `调用 ${serverName}/${originalToolName}`
       const result = await withTimeout(
-        conn.client.callTool({ name: originalToolName, arguments: args }),
-        CALL_TIMEOUT_MS,
-        `调用 ${serverName}/${originalToolName}`
+        // 必须把超时透传给 SDK：Client 侧默认 60s 就先掐断，只靠外层 withTimeout 不够。
+        conn.client.callTool({ name: originalToolName, arguments: args }, undefined, { timeout }),
+        timeout,
+        label
       )
       return transformToolResult(result as never)
     } catch (e) {
+      if (isTimeoutError(e)) {
+        return {
+          text: timeoutHint(serverName, callTimeoutOf(conn.config), `调用 ${serverName}/${originalToolName}`),
+          isError: true,
+          images: []
+        }
+      }
       return { text: e instanceof Error ? e.message : '工具调用失败', isError: true, images: [] }
     }
   }
@@ -282,13 +314,17 @@ class McpManager {
     const conn = this.connections.get(serverName)
     if (!conn || !conn.client) return { text: `MCP server "${serverName}" 未连接`, isError: true }
     try {
+      const timeout = callTimeoutOf(conn.config)
       const result = await withTimeout(
-        conn.client.readResource({ uri }),
-        CALL_TIMEOUT_MS,
+        conn.client.readResource({ uri }, { timeout }),
+        timeout,
         `读取资源 ${uri}`
       )
       return { text: transformResourceResult(result.contents as never), isError: false }
     } catch (e) {
+      if (isTimeoutError(e)) {
+        return { text: timeoutHint(serverName, callTimeoutOf(conn.config), `读取资源 ${uri}`), isError: true }
+      }
       return { text: e instanceof Error ? e.message : '读取资源失败', isError: true }
     }
   }
@@ -301,13 +337,17 @@ class McpManager {
     const conn = this.connections.get(serverName)
     if (!conn || !conn.client) return { text: `MCP server "${serverName}" 未连接`, isError: true }
     try {
+      const timeout = callTimeoutOf(conn.config)
       const result = await withTimeout(
-        conn.client.getPrompt({ name, arguments: args }),
-        CALL_TIMEOUT_MS,
+        conn.client.getPrompt({ name, arguments: args }, { timeout }),
+        timeout,
         `获取 prompt ${name}`
       )
       return { text: transformPromptResult(result.messages as never), isError: false }
     } catch (e) {
+      if (isTimeoutError(e)) {
+        return { text: timeoutHint(serverName, callTimeoutOf(conn.config), `获取 prompt ${name}`), isError: true }
+      }
       return { text: e instanceof Error ? e.message : '获取 prompt 失败', isError: true }
     }
   }

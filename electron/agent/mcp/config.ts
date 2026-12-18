@@ -37,7 +37,8 @@ function expandConfig(config: McpServerConfig): McpServerConfig {
       env: config.env
         ? Object.fromEntries(Object.entries(config.env).map(([k, v]) => [k, expandEnvVars(v)]))
         : undefined,
-      cwd: config.cwd ? expandEnvVars(config.cwd) : undefined
+      cwd: config.cwd ? expandEnvVars(config.cwd) : undefined,
+      timeoutMs: config.timeoutMs
     }
   }
   return {
@@ -45,7 +46,8 @@ function expandConfig(config: McpServerConfig): McpServerConfig {
     url: expandEnvVars(config.url),
     headers: config.headers
       ? Object.fromEntries(Object.entries(config.headers).map(([k, v]) => [k, expandEnvVars(v)]))
-      : undefined
+      : undefined,
+    timeoutMs: config.timeoutMs
   }
 }
 

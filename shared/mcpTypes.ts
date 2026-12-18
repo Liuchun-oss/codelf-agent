@@ -10,12 +10,17 @@ export interface McpStdioServerConfig {
   env?: Record<string, string>
   // 子进程工作目录。插件 MCP server 常依赖从其安装目录运行。
   cwd?: string
+  // 单次工具调用超时（毫秒）。省略时用内置默认值；重型分析 server（如 Ghidra 全量反编译）
+  // 需要把它调大，否则首次分析会被客户端提前判定超时。
+  timeoutMs?: number
 }
 
 export interface McpHttpServerConfig {
   type: 'http' | 'sse'
   url: string
   headers?: Record<string, string>
+  // 单次工具调用超时（毫秒），同 McpStdioServerConfig.timeoutMs。
+  timeoutMs?: number
 }
 
 export type McpServerConfig = McpStdioServerConfig | McpHttpServerConfig
@@ -63,6 +68,17 @@ function normalizeStringRecord(value: unknown): Record<string, string> | undefin
   return Object.keys(out).length > 0 ? out : undefined
 }
 
+// 单次工具调用超时的合法区间（毫秒）。下限防止手误写成 0 导致必超时，上限取 24 小时。
+export const MCP_TIMEOUT_MIN_MS = 1_000
+export const MCP_TIMEOUT_MAX_MS = 24 * 60 * 60 * 1000
+
+function normalizeTimeoutMs(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
+  const ms = Math.floor(value)
+  if (ms < MCP_TIMEOUT_MIN_MS || ms > MCP_TIMEOUT_MAX_MS) return undefined
+  return ms
+}
+
 // 把任意输入归一化为合法的 McpServerConfig，非法返回 null。
 export function normalizeServerConfig(raw: unknown): McpServerConfig | null {
   if (!raw || typeof raw !== 'object') return null
@@ -74,6 +90,8 @@ export function normalizeServerConfig(raw: unknown): McpServerConfig | null {
     const config: McpHttpServerConfig = { type, url: obj.url.trim() }
     const headers = normalizeStringRecord(obj.headers)
     if (headers) config.headers = headers
+    const timeoutMs = normalizeTimeoutMs(obj.timeoutMs)
+    if (timeoutMs !== undefined) config.timeoutMs = timeoutMs
     return config
   }
 
@@ -86,6 +104,8 @@ export function normalizeServerConfig(raw: unknown): McpServerConfig | null {
   const env = normalizeStringRecord(obj.env)
   if (env) config.env = env
   if (typeof obj.cwd === 'string' && obj.cwd.trim()) config.cwd = obj.cwd.trim()
+  const timeoutMs = normalizeTimeoutMs(obj.timeoutMs)
+  if (timeoutMs !== undefined) config.timeoutMs = timeoutMs
   return config
 }
 

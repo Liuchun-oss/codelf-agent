@@ -48,9 +48,14 @@ export function registerMcpIpc(): void {
       if (!draft || typeof draft.name !== 'string' || !MCP_SERVER_NAME_PATTERN.test(draft.name)) {
         return { ok: false, error: '服务器名只能包含字母、数字、下划线、连字符，且长度 1-64' }
       }
+      const settings = getMcpSettings()
       const config = normalizeServerConfig(draft.config)
       if (!config) return { ok: false, error: '服务器配置无效（缺少 command 或 url）' }
-      const settings = getMcpSettings()
+      // 设置面板的表单表达不了 timeoutMs，保存时不要把它抹掉。
+      const previousTimeout = settings.servers[draft.name]?.config.timeoutMs
+      if (config.timeoutMs === undefined && previousTimeout !== undefined) {
+        config.timeoutMs = previousTimeout
+      }
       const next: McpSettings = {
         servers: {
           ...settings.servers,
