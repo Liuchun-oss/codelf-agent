@@ -94,15 +94,19 @@ export interface WebSearchSettings {
    * 命中时无需在本页额外配置 Key；未命中或调用失败会自动回退到下方按优先级排列的通用后端。
    */
   preferProviderNative: boolean
-  // 自建 SearXNG 实例地址（如 https://codelf.top/searx），需已开启 JSON 输出。留空表示未配置。
+  // SearXNG 实例地址（需已开启 JSON 输出）。留空则用程序内置的官方实例 BUILTIN_SEARXNG_BASE_URL。
   searxngBaseUrl: string
 }
+
+// 程序自带的联网搜索实例（无需任何配置、无需 API Key）。
+// 想换成自己的 SearXNG，在设置里填地址覆盖即可；留空自动回到这个内置实例。
+export const BUILTIN_SEARXNG_BASE_URL = 'https://codelf.top/searx'
 
 export const DEFAULT_WEB_SEARCH_SETTINGS: WebSearchSettings = {
   provider: 'auto',
   iqsEngineType: 'Generic',
   preferProviderNative: true,
-  searxngBaseUrl: ''
+  searxngBaseUrl: BUILTIN_SEARXNG_BASE_URL
 }
 
 const WEB_SEARCH_PROVIDERS: readonly WebSearchProvider[] = ['auto', 'zhipu', 'aliyun-iqs', 'brave', 'searxng', 'duckduckgo']
@@ -121,8 +125,9 @@ export function normalizeWebSearchSettings(partial: Partial<WebSearchSettings>):
       typeof partial.preferProviderNative === 'boolean'
         ? partial.preferProviderNative
         : DEFAULT_WEB_SEARCH_SETTINGS.preferProviderNative,
+    // 空串（含老版本存下的空值）一律回落到内置实例，保证联网搜索开箱可用。
     searxngBaseUrl:
-      typeof partial.searxngBaseUrl === 'string'
+      typeof partial.searxngBaseUrl === 'string' && partial.searxngBaseUrl.trim()
         ? partial.searxngBaseUrl.trim().replace(/\/+$/, '')
         : DEFAULT_WEB_SEARCH_SETTINGS.searxngBaseUrl
   }
