@@ -16,6 +16,7 @@ import type { ImageAttachment } from '@shared/agentTypes'
 import { useAppVersion } from '@/hooks/useAppVersion'
 import CwdPicker from './CwdPicker'
 import ModelPicker from './ModelPicker'
+import ReasoningPicker from './ReasoningPicker'
 import RecentConversations from './RecentConversations'
 import ResizeHandle from '@/components/common/ResizeHandle'
 
@@ -82,8 +83,7 @@ export default function HomeScreen(): JSX.Element {
   const sendMessage = useAgentStore((s) => s.sendMessage)
   const currentSessionId = useAgentStore((s) => s.currentSessionId)
   const sessions = useAgentStore((s) => s.sessions)
-  const sessionMessages = useAgentStore((s) => s.sessionMessages)
-  const messages = useAgentStore((s) => s.messages)
+  const hasSessionMessages = useAgentStore((s) => s.hasSessionMessages)
   const sessionCwd = useAgentStore(
     (s) => s.sessions.find((m) => m.id === s.currentSessionId)?.cwd ?? null
   )
@@ -106,10 +106,7 @@ export default function HomeScreen(): JSX.Element {
   }, [loadVideoTasks])
 
   // 是否存在“有内容”的历史对话（判定口径与左侧 RecentConversations 一致）
-  const hasAnyConversation = sessions.some((m) => {
-    const msgs = m.id === currentSessionId ? messages : sessionMessages[m.id]
-    return !!msgs && msgs.length > 0
-  })
+  const hasAnyConversation = sessions.some((m) => hasSessionMessages(m.id))
 
   const lastWorkspace = useWorkspaceStore((s) => s.lastWorkspace)
   const workspace = useWorkspaceStore((s) => s.workspace)
@@ -539,6 +536,7 @@ export default function HomeScreen(): JSX.Element {
                       <CwdPicker value={pickedWs} onChange={setPickedWs} />
                       <ModelPicker />
                       <HomeLeanMode />
+                      <ReasoningPicker />
                     </div>
                     <button
                       type="button"

@@ -57,6 +57,7 @@ export default function AgentBehaviorSettingsSection(): JSX.Element {
 
   const b = AGENT_BEHAVIOR_BOUNDS
   const maxTurnMinutes = Math.round(settings.maxTurnDurationMs / 60_000)
+  const questionTimeoutMinutes = Math.round(settings.userQuestionTimeoutMs / 60_000)
 
   return (
     <div className="settings-section-page">
@@ -176,6 +177,29 @@ export default function AgentBehaviorSettingsSection(): JSX.Element {
                 setSettings((s) => (s ? { ...s, maxTurnDurationMs: minutes * 60_000 } : s))
               }}
               onBlur={() => void save({ maxTurnDurationMs: settings.maxTurnDurationMs })}
+            />
+          }
+        />
+        <SettingsRow
+          title="提问等待超时（分钟）"
+          description={`问答工具（AskUserQuestion / ask_user）超过该时长没回复时，自动回填「用户暂时离开」，让 AI 自行决定并继续执行。默认 ${DEFAULT_AGENT_BEHAVIOR.userQuestionTimeoutMs / 60_000} 分钟；填 0 表示一直等待，直到你回答或手动中断。`}
+          control={
+            <input
+              type="number"
+              min={0}
+              max={b.userQuestionTimeoutMs.max / 60_000}
+              disabled={saving}
+              value={questionTimeoutMinutes}
+              onChange={(e) => {
+                const minutes = clampInt(
+                  e.target.value,
+                  0,
+                  b.userQuestionTimeoutMs.max / 60_000,
+                  DEFAULT_AGENT_BEHAVIOR.userQuestionTimeoutMs / 60_000
+                )
+                setSettings((s) => (s ? { ...s, userQuestionTimeoutMs: minutes * 60_000 } : s))
+              }}
+              onBlur={() => void save({ userQuestionTimeoutMs: settings.userQuestionTimeoutMs })}
             />
           }
         />

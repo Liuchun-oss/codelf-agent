@@ -41,6 +41,8 @@ interface SecretProbe {
   hasZhipuKey?: boolean
   hasIqsKey: boolean
   hasBraveKey: boolean
+  // 自建 SearXNG 地址，非空即视为该后端可用。
+  searxngBaseUrl?: string
 }
 
 
@@ -49,6 +51,7 @@ export function resolveWebSearchProvider(
   secrets: SecretProbe
 ): ResolvedWebSearchProvider {
   if (provider !== 'auto') return provider
+  if (secrets.searxngBaseUrl) return 'searxng'
   if (secrets.hasZhipuKey) return 'zhipu'
   if (secrets.hasIqsKey) return 'aliyun-iqs'
   if (secrets.hasBraveKey) return 'brave'
@@ -56,7 +59,7 @@ export function resolveWebSearchProvider(
 }
 
 // auto 模式下的完整降级链；显式指定后端时只尝试该后端 + DuckDuckGo 兜底。
-const AUTO_CHAIN: readonly ResolvedWebSearchProvider[] = ['zhipu', 'aliyun-iqs', 'brave', 'duckduckgo']
+const AUTO_CHAIN: readonly ResolvedWebSearchProvider[] = ['searxng', 'zhipu', 'aliyun-iqs', 'brave', 'duckduckgo']
 
 
 export function buildSearchChain(provider: WebSearchProvider): ResolvedWebSearchProvider[] {
@@ -281,12 +284,62 @@ async function searchIqs(
   return formatResults(query, results, truncated)
 }
 
+export function parseSearxngJson(json: unknown, limit: number): SearchResult[] {
+  const results: SearchResult[] = []
+  const items = (json as { results?: unknown[] } | null)?.results
+  const list = Array.isArray(items) ? (items as Record<string, unknown>[]) : []
+  for (const item of list) {
+    if (results.length >= limit) break
+    const title = typeof item.title === 'string' ? stripTags(item.title) : ''
+    const url = typeof item.url === 'string' ? item.url : ''
+    const snippet = typeof item.content === 'string' ? stripTags(item.content) : ''
+    if (title && url) results.push({ title, url, snippet })
+  }
+  return results
+}
+
+async function searchSearxng(
+  query: string,
+  limit: number,
+  baseUrl: string,
+  signal: AbortSignal
+): Promise<ToolResult> {
+  const url = `${baseUrl}/search?q=${encodeURIComponent(query)}&format=json`
+  const guard = await guardOutboundUrl(url)
+  if (!guard.ok || !guard.url) return { content: `已拒绝搜索：${guard.error ?? 'URL 不安全'}`, isError: true }
+
+  const res = await fetch(guard.url.toString(), {
+    method: 'GET',
+    redirect: 'follow',
+    signal,
+    headers: {
+      'User-Agent': userAgent('WebSearch'),
+      Accept: 'application/json'
+    },
+    ...dispatcherInit()
+  })
+  const { text, truncated } = await readLimitedText(res)
+  if (!res.ok) {
+    return { content: `SearXNG 搜索失败（HTTP ${res.status}）：${text.slice(0, 500)}`, isError: true, truncated }
+  }
+  let json: unknown
+  try {
+    json = JSON.parse(text)
+  } catch {
+    return { content: `SearXNG 返回非 JSON 响应（HTTP ${res.status}），请确认实例已开启 json 输出格式`, isError: true, truncated }
+  }
+  const results = parseSearxngJson(json, limit)
+  if (results.length === 0) return { content: `No web search results parsed for "${query}".`, truncated }
+  return formatResults(query, results, truncated)
+}
+
 // 跑单个通用后端。缺 Key 视为「不可用」返回 null，让调用方继续降级而不是硬失败。
 async function runBackend(
   backend: ResolvedWebSearchProvider,
   query: string,
   limit: number,
   engineType: IqsEngineType,
+  searxngBaseUrl: string,
   signal: AbortSignal
 ): Promise<ToolResult | null> {
   if (backend === 'zhipu') {
@@ -303,6 +356,10 @@ async function runBackend(
     const key = getSecret(WEB_SEARCH_BRAVE_KEY_REF)
     if (!key) return null
     return await searchBrave(query, limit, key, signal)
+  }
+  if (backend === 'searxng') {
+    if (!searxngBaseUrl) return null
+    return await searchSearxng(query, limit, searxngBaseUrl, signal)
   }
   return await searchDuckDuckGo(query, limit, signal)
 }
@@ -358,7 +415,7 @@ async function runChain(
   for (const backend of chain) {
     if (controller.signal.aborted) return { content: '请求已取消或超时', isError: true }
     try {
-      const r = await runBackend(backend, query, limit, settings.iqsEngineType, controller.signal)
+      const r = await runBackend(backend, query, limit, settings.iqsEngineType, settings.searxngBaseUrl, controller.signal)
       if (!r) {
         skipped.push(backend)
         continue

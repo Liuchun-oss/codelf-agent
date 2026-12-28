@@ -42,8 +42,6 @@ export default function ChatHistory({ open, onClose, anchorRef, workspaceRoot }:
   const switchSession = useAgentStore((s) => s.switchSession)
   const deleteSession = useAgentStore((s) => s.deleteSession)
   const renameSession = useAgentStore((s) => s.renameSession)
-  const sessionMessages = useAgentStore((s) => s.sessionMessages)
-  const messages = useAgentStore((s) => s.messages)
   const sessionStreaming = useAgentStore((s) => s.sessionStreaming)
   const streaming = useAgentStore((s) => s.streaming)
 
@@ -111,7 +109,7 @@ export default function ChatHistory({ open, onClose, anchorRef, workspaceRoot }:
   const onExport = async (id: string): Promise<void> => {
     const meta = sessions.find((m) => m.id === id)
     if (!meta) return
-    const msgs = id === currentSessionId ? messages : (sessionMessages[id] ?? [])
+    const msgs = await useAgentStore.getState().getSessionMessages(id)
     const md = exportSessionToMarkdown(meta.title, msgs)
     try {
       const res = await window.lc.saveFileAs(exportFileName(meta.title), md)

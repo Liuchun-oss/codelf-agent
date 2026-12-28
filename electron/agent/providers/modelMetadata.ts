@@ -1,5 +1,8 @@
 import type { ProviderKind } from '@shared/agentTypes'
+import { isKimiReasoningModel } from '@shared/reasoningEffort'
 import table from './modelMetadata.json'
+
+export { isKimiReasoningModel }
 
 
 
@@ -34,10 +37,7 @@ export function clampRequestMaxOutputTokens(value: number): number {
 
 
 // Kimi K3 支持顶层 reasoning_effort（low/high/max，默认 max），且始终思考。
-// 用于判断是否应把 profile.reasoningEffort 透传给 OpenAI 兼容端点。
-export function isKimiReasoningModel(model: string): boolean {
-  return /^kimi-k3/i.test(model.trim())
-}
+// 判定规则集中放在 @shared/reasoningEffort，这里重新导出供既有调用方使用。
 
 export function lookupModelMetadata(kind: ProviderKind, model: string): ModelMetadata {
   const id = model.trim()

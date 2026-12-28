@@ -10,7 +10,7 @@ import { getQueryEngine } from '../agent/orchestrator/queryEngine'
 import { loadSession, saveSession, deleteSessionFile } from '../agent/orchestrator/sessionPersistence'
 import { ensureProjectMemory } from '../agent/memory/store'
 import { promoteSessionMemory } from '../agent/memory/memoryPromotion'
-import { getChannelsSettings, getPermissionMode, saveChannelsSettings } from '../agent/settings/agentSettingsStore'
+import { getAgentBehaviorSettings, getChannelsSettings, getPermissionMode, saveChannelsSettings } from '../agent/settings/agentSettingsStore'
 import { getActiveProfileId } from '../agent/providers/profileStore'
 import type { ChannelAdapter, ChannelContext, InboundMessage } from './types'
 import { SessionBridge } from './sessionBridge'
@@ -587,8 +587,15 @@ export class ChannelManager {
   }
 
 
-  private armConfirmTimeout(adapter: ChannelAdapter, session: SessionState): void {
+  // timeoutMs 传入 0 表示不设定时，一直等用户回复。
+  private armConfirmTimeout(adapter: ChannelAdapter, session: SessionState, timeoutMs = CONFIRM_TIMEOUT_MS): void {
     if (session.confirmTimer) clearTimeout(session.confirmTimer)
+    session.confirmTimer = undefined
+    if (timeoutMs <= 0) return
+    const label =
+      timeoutMs >= 60_000
+        ? `${Math.round(timeoutMs / 60_000)} 分钟`
+        : `${Math.max(1, Math.round(timeoutMs / 1000))} 秒`
     session.confirmTimer = setTimeout(() => {
       session.confirmTimer = undefined
       const engine = getQueryEngine(session.conversationId)
@@ -607,8 +614,8 @@ export class ChannelManager {
       } else {
         return
       }
-      this.reply(adapter, session, '确认超时（5 分钟无回复），已自动取消该操作。')
-    }, CONFIRM_TIMEOUT_MS)
+      this.reply(adapter, session, `确认超时（${label}无回复），已自动取消该操作。`)
+    }, timeoutMs)
   }
 
   private clearConfirmTimeout(session: SessionState): void {
@@ -770,7 +777,7 @@ export class ChannelManager {
         }
         if (ev.type === 'user_question') {
           session.pendingQuestion = { requestId: ev.requestId }
-          this.armConfirmTimeout(adapter, session)
+          this.armConfirmTimeout(adapter, session, getAgentBehaviorSettings().userQuestionTimeoutMs)
           // B6：若此前已生成图片，先把图发出去，再发问题，形成"带预览图的提问"。
           if (imageUrls.size) {
             await this.deliverImages(adapter, session, imageUrls)

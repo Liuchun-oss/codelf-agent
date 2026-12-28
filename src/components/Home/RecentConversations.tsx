@@ -93,9 +93,8 @@ export default function RecentConversations({
   highlightCurrent = true
 }: RecentConversationsProps): JSX.Element {
   const sessions = useAgentStore((s) => s.sessions)
-  const sessionMessages = useAgentStore((s) => s.sessionMessages)
   const currentSessionId = useAgentStore((s) => s.currentSessionId)
-  const messages = useAgentStore((s) => s.messages)
+  const hasSessionMessages = useAgentStore((s) => s.hasSessionMessages)
   const deleteSession = useAgentStore((s) => s.deleteSession)
   const archiveSession = useAgentStore((s) => s.archiveSession)
   const renameSession = useAgentStore((s) => s.renameSession)
@@ -161,7 +160,7 @@ export default function RecentConversations({
     closeMenu()
     const meta = sessions.find((m) => m.id === id)
     if (!meta) return
-    const msgs = id === currentSessionId ? messages : (sessionMessages[id] ?? [])
+    const msgs = await useAgentStore.getState().getSessionMessages(id)
     const md = exportSessionToMarkdown(meta.title, msgs)
     try {
       const res = await window.lc.saveFileAs(exportFileName(meta.title), md)
@@ -190,10 +189,7 @@ export default function RecentConversations({
     toast.info(archived ? '对话已归档' : '已取消归档')
   }
 
-  const hasContent = (id: string): boolean => {
-    const msgs = id === currentSessionId ? messages : sessionMessages[id]
-    return !!msgs && msgs.length > 0
-  }
+  const hasContent = (id: string): boolean => hasSessionMessages(id)
 
   const allWithContent = sessions
     .filter((m) => hasContent(m.id))

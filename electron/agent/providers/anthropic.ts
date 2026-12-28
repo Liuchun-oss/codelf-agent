@@ -8,6 +8,9 @@ import {
   normalizeBaseUrl,
   endpointNeedsNeutralUa,
   markEndpointNeutralUa,
+  endpointRejectsReasoningEffort,
+  markEndpointRejectsReasoningEffort,
+  isReasoningParamRejectedError,
   NEUTRAL_UA,
   parseDataUrl,
   sanitizeToolMessages,
@@ -18,6 +21,7 @@ import {
   type ToolDef
 } from './base'
 import { clampRequestMaxOutputTokens } from './modelMetadata'
+import { anthropicThinkingBudget } from '@shared/reasoningEffort'
 
 
 const FALLBACK_MAX_TOKENS = 4096
@@ -206,6 +210,8 @@ export class AnthropicAdapter extends BaseProviderAdapter {
   private fallbackMaxTokens: number
   // 记录该端点是否需要中性 UA（被网关按 SDK UA 拦截过 403），跨请求保持。
   private uaState: { neutralUa: boolean; baseUrl: string } = { neutralUa: false, baseUrl: '' }
+  // 记录该端点是否已被证实不接受 thinking 参数，跨请求保持。
+  private thinkingRejected = false
 
   constructor(profile: ProviderProfile, apiKey: string | null) {
     super()
@@ -223,6 +229,7 @@ export class AnthropicAdapter extends BaseProviderAdapter {
     // 进程内若已探测过该端点需要中性 UA，直接沿用，避免每轮提问重复 403 探测。
     this.uaState.baseUrl = profile.baseUrl
     this.uaState.neutralUa = endpointNeedsNeutralUa(profile.baseUrl)
+    this.thinkingRejected = endpointRejectsReasoningEffort(profile.baseUrl)
   }
 
   async *streamChat(req: ChatRequest, signal?: AbortSignal): AsyncGenerator<StreamChunk, void, unknown> {
@@ -230,13 +237,21 @@ export class AnthropicAdapter extends BaseProviderAdapter {
     const createStream = async (cache?: ChatRequest['promptCache']): Promise<AsyncIterable<Anthropic.RawMessageStreamEvent>> => {
       const systemParam = buildSystemParam(system, cache)
       const requestMsgs = applyMessageCacheControl(msgs, cache)
+      const maxTokens = clampRequestMaxOutputTokens(req.maxOutputTokens ?? this.fallbackMaxTokens)
+      // Claude 没有「档位」：把选中的推理强度换成 thinking.budget_tokens 预算。
+      // budget 必须 ≥ 1024 且 < max_tokens；max_tokens 太小则不开 thinking。
+      const thinkingBudget = req.reasoningEffort && !this.thinkingRejected
+        ? anthropicThinkingBudget(req.reasoningEffort, maxTokens)
+        : undefined
       return this.client.messages.create(
         {
           model: req.model,
-          max_tokens: clampRequestMaxOutputTokens(req.maxOutputTokens ?? this.fallbackMaxTokens),
+          max_tokens: maxTokens,
           stream: true,
           ...(systemParam ? { system: systemParam } : {}),
-          ...(typeof req.temperature === 'number' ? { temperature: req.temperature } : {}),
+          // 开启 extended thinking 时 temperature 只能为默认值，否则 400。
+          ...(typeof req.temperature === 'number' && !thinkingBudget ? { temperature: req.temperature } : {}),
+          ...(thinkingBudget ? { thinking: { type: 'enabled' as const, budget_tokens: thinkingBudget } } : {}),
           ...(req.tools?.length ? { tools: toAnthropicTools(req.tools) } : {}),
           messages: requestMsgs
         },
@@ -248,8 +263,16 @@ export class AnthropicAdapter extends BaseProviderAdapter {
     try {
       stream = await createStream(req.promptCache)
     } catch (e) {
-      // 端点按 SDK UA 拦截返回 403 时，改用中性 UA 重试一次并记住。
-      if (!this.uaState.neutralUa && (e as { status?: unknown })?.status === 403) {
+      // 端点不接受 thinking 参数（兼容网关常见 400）：去掉后重试一次并记住该端点。
+      if (!this.thinkingRejected && req.reasoningEffort && isReasoningParamRejectedError(e)) {
+        this.thinkingRejected = true
+        if (this.uaState.baseUrl) markEndpointRejectsReasoningEffort(this.uaState.baseUrl)
+        try {
+          stream = await createStream(req.promptCache)
+        } catch (retryErr) {
+          throw sdkErrorToProviderError(retryErr)
+        }
+      } else if (!this.uaState.neutralUa && (e as { status?: unknown })?.status === 403) {
         this.uaState.neutralUa = true
         markEndpointNeutralUa(this.uaState.baseUrl)
         try {

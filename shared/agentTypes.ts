@@ -363,6 +363,9 @@ export interface PermissionResponse {
 
 
 
+// 推理强度档位。各厂商字段名与可取值不同，换算规则见 shared/reasoningEffort.ts。
+export type ReasoningEffort = 'low' | 'medium' | 'high' | 'max'
+
 export type ProviderKind =
   | 'openai'
   | 'azure-openai'
@@ -395,7 +398,7 @@ export interface ProviderProfile {
   supportsReasoning?: boolean
   
   thinkingMode?: 'enabled' | 'disabled'
-  reasoningEffort?: 'low' | 'high' | 'max'
+  reasoningEffort?: ReasoningEffort
   
   fimEnabled?: boolean
 
@@ -528,6 +531,12 @@ export interface RuleSummary {
 }
 
 
+// 启动时预加载消息的会话数（按 updatedAt 取最新的若干个）。
+// 会话文件可能很大，全量读入会导致启动卡顿甚至崩溃：超出的会话只带元信息，
+// 消息（messages/history/tasks…）在首次打开时才按需读盘。
+export const HISTORY_PRELOAD_MESSAGE_LIMIT = 30
+
+
 export interface PersistedSession {
   id: string
   title: string
@@ -538,6 +547,8 @@ export interface PersistedSession {
   // 对话绑定的模型 profile。缺省（老会话/未指定）时回退到全局激活 profile。
   profileId?: string | null
   archived?: boolean
+  // 本对话临时覆盖的推理强度。缺省（null/undefined）时跟随对话所用模型的配置值。
+  reasoningEffort?: ReasoningEffort | null
   messages: unknown[]
   history: PersistedChatMessage[]
   tasks?: AgentTask[]
@@ -546,6 +557,8 @@ export interface PersistedSession {
   fileChanges?: PersistedFileChange[]
   tokenUsage?: TokenUsage | null
   inProgress?: PersistedSessionInProgress | null
+  // true 表示这条会话只带了元信息，消息体尚未读盘（见 HISTORY_PRELOAD_MESSAGE_LIMIT）。
+  metaOnly?: boolean
 }
 
 
@@ -692,6 +705,9 @@ export interface AiSendPayload {
    * 不设则回退到全局激活 profile（getActiveProfileId）。桌面/微信不设 → 行为不变。
    */
   profileId?: string
+
+  /** 本轮临时覆盖的推理强度（来自输入框下拉）。不设则用模型配置里的值。 */
+  reasoningEffort?: ReasoningEffort
 
   /**
    * 记忆读写专用工作区根。仅群聊岗位开启 worktree 隔离时与 sessionCwd 不同：

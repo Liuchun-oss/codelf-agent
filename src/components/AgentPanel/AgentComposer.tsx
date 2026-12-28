@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import type { ContextAttachment, ImageAttachment, ProviderProfileSummary } from '@shared/agentTypes'
+import type { ContextAttachment, ImageAttachment, ProviderProfileSummary, ReasoningEffort } from '@shared/agentTypes'
+import {
+  REASONING_EFFORT_LABELS,
+  REASONING_EFFORT_LEVELS,
+  clampReasoningEffortForModel,
+  supportsReasoningEffort
+} from '@shared/reasoningEffort'
 import { useAgentStore } from '@/stores/agentStore'
 import type { SessionQueue } from '@/stores/agentStore'
 import { toWorkspaceRelative } from '@/utils/path'
@@ -106,9 +112,15 @@ export default function AgentComposer(props: AgentComposerProps): JSX.Element {
     (s) => s.sessions.find((m) => m.id === s.currentSessionId)?.profileId ?? null
   )
   const setSessionProfile = useAgentStore((s) => s.setSessionProfile)
+  const sessionReasoningEffort = useAgentStore(
+    (s) => s.sessions.find((m) => m.id === s.currentSessionId)?.reasoningEffort ?? null
+  )
+  const setSessionReasoningEffort = useAgentStore((s) => s.setSessionReasoningEffort)
   const [profiles, setProfiles] = useState<ProviderProfileSummary[]>([])
   const [modelMenuOpen, setModelMenuOpen] = useState(false)
   const modelMenuRef = useRef<HTMLDivElement>(null)
+  const [reasoningMenuOpen, setReasoningMenuOpen] = useState(false)
+  const reasoningMenuRef = useRef<HTMLDivElement>(null)
   const lastTokenUsage = useAgentStore((s) => s.lastTokenUsage)
   const breakdown = lastTokenUsage?.contextBreakdown
   const [contextOpen, setContextOpen] = useState(false)
@@ -133,15 +145,18 @@ export default function AgentComposer(props: AgentComposerProps): JSX.Element {
   }, [activeProfile?.id])
 
   useEffect(() => {
-    if (!modelMenuOpen) return
+    if (!modelMenuOpen && !reasoningMenuOpen) return
     const onDown = (e: MouseEvent): void => {
-      if (!modelMenuRef.current?.contains(e.target as Node)) setModelMenuOpen(false)
+      const target = e.target as Node
+      if (!modelMenuRef.current?.contains(target)) setModelMenuOpen(false)
+      if (!reasoningMenuRef.current?.contains(target)) setReasoningMenuOpen(false)
     }
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') {
         // 阻断后续 Esc 监听（如 HomeScreen 的“退出对话”），关菜单不应连带退出
         e.preventDefault()
         setModelMenuOpen(false)
+        setReasoningMenuOpen(false)
       }
     }
     window.addEventListener('mousedown', onDown, true)
@@ -151,7 +166,7 @@ export default function AgentComposer(props: AgentComposerProps): JSX.Element {
       window.removeEventListener('mousedown', onDown, true)
       window.removeEventListener('keydown', onKey, true)
     }
-  }, [modelMenuOpen])
+  }, [modelMenuOpen, reasoningMenuOpen])
 
   // 当前对话生效的模型：会话绑定优先，未绑定（或绑定的 profile 已被删除）则跟随全局默认模型，
   // 与主进程 submitTurn 的回退顺序保持一致。
@@ -168,6 +183,32 @@ export default function AgentComposer(props: AgentComposerProps): JSX.Element {
   // 菜单展示全部已配置模型（含当前），当前项高亮并打勾；只有一个模型时无需展开。
   const canOpenMenu = profiles.length > 1
   const modelSwitcherDisabled = streaming || profiles.length === 0 || !canOpenMenu
+
+  // 推理强度：仅当前对话生效，缺省跟随所用模型配置里的值。
+  const reasoningSupported = !!effectiveProfile && supportsReasoningEffort(effectiveProfile.kind, effectiveProfile.model)
+  const profileReasoningEffort = effectiveProfile?.reasoningEffort ?? null
+  const reasoningEffortValue = sessionReasoningEffort ?? ''
+  const reasoningDisabled = streaming || !reasoningSupported || !currentSessionId
+  const reasoningTriggerLabel = sessionReasoningEffort
+    ? `推理强度：${sessionReasoningEffort}`
+    : profileReasoningEffort
+      ? `推理强度：跟随模型（${profileReasoningEffort}）`
+      : '推理强度：跟随模型'
+  const reasoningOptions: { value: '' | ReasoningEffort; label: string; title: string }[] = [
+    {
+      value: '',
+      label: profileReasoningEffort ? `跟随模型（${profileReasoningEffort}）` : '跟随模型',
+      title: '用该模型在设置里配置的推理强度'
+    },
+    ...REASONING_EFFORT_LEVELS.map((level) => ({
+      value: level as ReasoningEffort,
+      label: REASONING_EFFORT_LABELS[level],
+      title:
+        effectiveProfile && clampReasoningEffortForModel(effectiveProfile.model, level) !== level
+          ? `${effectiveProfile.model} 不支持 ${level}，会按 ${clampReasoningEffortForModel(effectiveProfile.model, level)} 发送`
+          : `按 ${level} 发送推理强度`
+    }))
+  ]
 
   const hasContent = input.trim().length > 0 || images.length > 0
   const canSubmit = hasProfile && hasContent && !pickingPath
@@ -362,6 +403,60 @@ export default function AgentComposer(props: AgentComposerProps): JSX.Element {
               />
               精简模式
             </label>
+            <div className="agent-composer-reasoning" ref={reasoningMenuRef}>
+              <button
+                type="button"
+                className="agent-composer-model-trigger"
+                title={
+                  !effectiveProfile
+                    ? '未配置模型'
+                    : !reasoningSupported
+                      ? `${effectiveProfile.model} 不支持调节推理强度`
+                      : '推理强度：仅对当前对话生效；选「跟随模型」则用模型设置里的值。不同厂商字段不同（OpenAI/Kimi/DeepSeek 走 reasoning_effort，Claude 换算成 thinking 预算），切档会影响前缀缓存命中。'
+                }
+                disabled={reasoningDisabled}
+                aria-haspopup="listbox"
+                aria-expanded={reasoningMenuOpen}
+                onClick={() => setReasoningMenuOpen((open) => !open)}
+              >
+                <span>{reasoningTriggerLabel}</span>
+                {!reasoningDisabled && (
+                  <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden>
+                    <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                )}
+              </button>
+              {reasoningMenuOpen && !reasoningDisabled && (
+                <div className="agent-composer-model-menu" role="listbox">
+                  {reasoningOptions.map((option) => {
+                    const isActive = option.value === reasoningEffortValue
+                    return (
+                      <button
+                        key={option.value || 'follow'}
+                        type="button"
+                        className={`agent-composer-model-option${isActive ? ' active' : ''}`}
+                        role="option"
+                        aria-selected={isActive}
+                        title={option.title}
+                        onClick={() => {
+                          setReasoningMenuOpen(false)
+                          if (!currentSessionId) return
+                          setSessionReasoningEffort(
+                            currentSessionId,
+                            option.value === '' ? null : (option.value as ReasoningEffort)
+                          )
+                        }}
+                      >
+                        <span className="agent-composer-model-check" aria-hidden>
+                          {isActive ? '✓' : ''}
+                        </span>
+                        {option.label}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
           </div>
           <div className="agent-composer-toolbar-right">
             {pickingPath && <span className="agent-picking-hint">正在读取…</span>}

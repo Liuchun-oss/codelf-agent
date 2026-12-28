@@ -105,7 +105,9 @@ export default function ConversationView({ cwd, autoFocus }: ConversationViewPro
   }, [autoFocus, currentSessionId])
 
   const hasProfile = !!activeProfile
-  const empty = messages.length === 0
+  // 旧会话的消息是按需读盘的：补齐前不要展示空状态占位。
+  const loadingSessionMessages = useAgentStore((s) => !!s.sessionMessagesLoading[currentSessionId])
+  const empty = messages.length === 0 && !loadingSessionMessages
   const openTabs = useAgentStore((s) => s.openTabs)
   const sessions = useAgentStore((s) => s.sessions)
   const activeSessionOpen = !!currentSessionId && openTabs.includes(currentSessionId)

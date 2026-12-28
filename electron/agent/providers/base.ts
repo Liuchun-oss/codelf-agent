@@ -1,5 +1,5 @@
-import type { AgentErrorCode } from '@shared/agentTypes'
-import { isProviderImageMime } from '@shared/imageMediaTypes'
+import type { AgentErrorCode, ReasoningEffort } from '@shared/agentTypes'
+import { isProviderImageMime } from '../../../shared/imageMediaTypes'
 
 
 
@@ -29,9 +29,32 @@ export interface ChatMessage {
 
 
 export function parseDataUrl(dataUrl: string): { mediaType: string; base64: string } | null {
-  const m = /^data:([^;,]+);base64,(.*)$/s.exec(dataUrl)
-  if (!m) return null
+  const m = /^data:([^;,]+);base64,([A-Za-z0-9+/]*={0,2})$/s.exec(dataUrl)
+  if (!m || m[2].length === 0 || m[2].length % 4 !== 0) return null
   return { mediaType: m[1], base64: m[2] }
+}
+
+function hasMatchingImageSignature(mediaType: string, base64: string): boolean {
+  let bytes: Buffer
+  try {
+    bytes = Buffer.from(base64, 'base64')
+  } catch {
+    return false
+  }
+  const startsWith = (...signature: number[]): boolean =>
+    signature.every((byte, index) => bytes[index] === byte)
+  switch (mediaType.trim().toLowerCase()) {
+    case 'image/png':
+      return startsWith(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)
+    case 'image/jpeg':
+      return startsWith(0xff, 0xd8, 0xff)
+    case 'image/gif':
+      return bytes.length >= 6 && ['GIF87a', 'GIF89a'].includes(bytes.subarray(0, 6).toString('ascii'))
+    case 'image/webp':
+      return bytes.length >= 12 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP'
+    default:
+      return false
+  }
 }
 
 // 发送前图片格式兜底闸门：Provider 只接受 png/jpeg/gif/webp（见 shared/imageMediaTypes），
@@ -45,7 +68,9 @@ export function dropUnsupportedImages(messages: ChatMessage[]): ChatMessage[] {
     if (!images?.length) return m
     const kept = images.filter((img) => {
       const parsed = parseDataUrl(img.dataUrl)
-      return parsed ? isProviderImageMime(parsed.mediaType) : false
+      return parsed
+        ? isProviderImageMime(parsed.mediaType) && hasMatchingImageSignature(parsed.mediaType, parsed.base64)
+        : false
     })
     if (kept.length === images.length) return m
     touched = true
@@ -54,7 +79,7 @@ export function dropUnsupportedImages(messages: ChatMessage[]): ChatMessage[] {
     const detail = paths.length
       ? `原文件：${paths.join('、')}，转成 PNG/JPEG 后可重新读取。`
       : '需转成 PNG/JPEG 后重新读取。'
-    const note = `（已省略 ${dropped.length} 张格式不受支持的图片：模型只接受 PNG/JPEG/GIF/WebP。${detail}）`
+    const note = `（已省略 ${dropped.length} 张格式不受支持或图片数据无效的图片：模型只接受有效的 PNG/JPEG/GIF/WebP。${detail}）`
     const content = m.content ? `${m.content}\n${note}` : note
     const { images: _drop, ...rest } = m
     void _drop
@@ -138,7 +163,7 @@ export interface ChatRequest {
   
   thinking?: { type: 'enabled' | 'disabled' }
   
-  reasoningEffort?: 'low' | 'high' | 'max'
+  reasoningEffort?: ReasoningEffort
   
   // 启用后改走 OpenAI Responses API，并注入 image_generation 托管工具，
   // 让模型可在对话中直接生成图片。
@@ -338,6 +363,30 @@ export function endpointRejectsPromptCacheKey(baseUrl: string): boolean {
 
 export function markEndpointRejectsPromptCacheKey(baseUrl: string): void {
   rejectCacheKeyEndpoints.add(normalizeBaseUrl(baseUrl))
+}
+
+// 进程级缓存：记住哪些端点不接受推理强度参数（OpenAI 系的 reasoning_effort /
+// reasoning，Claude 的 thinking 预算）。兼容网关大多不认识这些字段，一旦探测到就
+// 在整个进程生命周期内不再下发，避免每轮提问都先吃一次 400 再重试。
+const rejectReasoningEndpoints = new Set<string>()
+
+export function endpointRejectsReasoningEffort(baseUrl: string): boolean {
+  return rejectReasoningEndpoints.has(normalizeBaseUrl(baseUrl))
+}
+
+export function markEndpointRejectsReasoningEffort(baseUrl: string): void {
+  rejectReasoningEndpoints.add(normalizeBaseUrl(baseUrl))
+}
+
+// 判断某个 400 是否因为端点不接受推理强度参数。各家报错文案不一：
+//   OpenAI:   Unsupported parameter: 'reasoning_effort' is not supported with this model.
+//   严格网关: {"code":"UNKNOWN_FIELD","message":"未知请求字段：reasoning_effort"}
+//   Claude:   thinking.budget_tokens: ... (或不支持 thinking 的端点直接 400)
+export function isReasoningParamRejectedError(e: unknown): boolean {
+  const status = (e as { status?: unknown })?.status
+  if (status !== undefined && status !== 400) return false
+  const msg = (e instanceof Error ? e.message : typeof e === 'string' ? e : '').toLowerCase()
+  return msg.includes('reasoning_effort') || msg.includes('reasoning.effort') || /\breasoning\b/.test(msg) || msg.includes('thinking')
 }
 
 

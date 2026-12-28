@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { appStorageKey } from '@shared/appConfig'
+import { isReasoningEffort } from '@shared/reasoningEffort'
 import type {
   AgentEvent,
   ContextAttachment,
@@ -13,6 +14,7 @@ import type {
   PersistedSessionInProgress,
   PersistedSessionInProgressReason,
   ProviderProfileSummary,
+  ReasoningEffort,
   TokenUsage,
   AgentTask
 } from '@shared/agentTypes'
@@ -33,6 +35,8 @@ export interface SessionMeta {
   cwd: string | null
   // 本对话绑定的模型 profile id。null/undefined 时回退到全局默认（激活）模型。
   profileId?: string | null
+  // 本对话临时覆盖的推理强度。null/undefined 时跟随所用模型配置里的值。
+  reasoningEffort?: ReasoningEffort | null
   archived?: boolean
 }
 
@@ -44,11 +48,14 @@ type PermissionMode = 'default' | 'acceptEdits'
 interface AgentPreferences {
   permissionMode: PermissionMode
   leanMode: boolean
+  // 新对话的推理强度预设（首页下拉选的）。null 表示跟随模型配置。
+  newSessionReasoningEffort: ReasoningEffort | null
 }
 
 const DEFAULT_AGENT_PREFERENCES: AgentPreferences = {
   permissionMode: 'acceptEdits',
-  leanMode: false
+  leanMode: false,
+  newSessionReasoningEffort: null
 }
 
 function loadAgentPreferences(): AgentPreferences {
@@ -59,7 +66,10 @@ function loadAgentPreferences(): AgentPreferences {
     return {
       // 自动审批固定开启（界面上已不再提供关闭开关），忽略历史存下的 'default'。
       permissionMode: 'acceptEdits',
-      leanMode: typeof parsed.leanMode === 'boolean' ? parsed.leanMode : DEFAULT_AGENT_PREFERENCES.leanMode
+      leanMode: typeof parsed.leanMode === 'boolean' ? parsed.leanMode : DEFAULT_AGENT_PREFERENCES.leanMode,
+      newSessionReasoningEffort: isReasoningEffort(parsed.newSessionReasoningEffort)
+        ? parsed.newSessionReasoningEffort
+        : null
     }
   } catch {
     return { ...DEFAULT_AGENT_PREFERENCES }
@@ -84,6 +94,12 @@ function deriveTitle(text: string): string {
 
 
 const hydratedMain = new Set<string>(['default'])
+
+// 启动时只预加载了最近若干个会话的消息，其余会话的消息体还在磁盘上，
+// 由 ensureSessionHydrated 在首次切过去/发送/导出时补齐。
+const unloadedMessages = new Set<string>()
+// 同一会话的按需加载去重（切换、发送可能同时触发）。
+const hydrating = new Map<string, Promise<boolean>>()
 
 function revertFailMessage(reason?: string): string {
   switch (reason) {
@@ -314,6 +330,8 @@ interface AgentState {
   openTabs: string[]
   
   sessionMessages: Record<string, ChatMessageView[]>
+  // 正在按需读盘补齐消息的会话（避免刚切过去就闪一下空状态占位）。
+  sessionMessagesLoading: Record<string, boolean>
   
   sessionCanRevert: Record<string, boolean>
   
@@ -323,6 +341,8 @@ interface AgentState {
   
   permissionMode: PermissionMode
   leanMode: boolean
+  // 新对话的推理强度预设（首页下拉）。null 表示跟随所用模型配置里的值。
+  newSessionReasoningEffort: ReasoningEffort | null
   streaming: boolean
   currentTurnId: string | null
   
@@ -348,6 +368,10 @@ interface AgentState {
   loadSessions: () => Promise<void>
 
   loadAllSessions: () => Promise<void>
+  // 该会话是否有内容可展示。启动时未预加载消息的旧会话按有内容处理（无消息的会话不会被持久化）。
+  hasSessionMessages: (id: string) => boolean
+  // 取某会话的完整消息；尚未按需加载时先读盘补齐，用于导出等需要全量消息的场景。
+  getSessionMessages: (id: string) => Promise<ChatMessageView[]>
 
   setWorkspace: (workspaceId: string | null) => Promise<void>
   newSession: (cwd?: string | null) => void
@@ -357,11 +381,15 @@ interface AgentState {
   renameSession: (id: string, title: string) => void
   // 把某个对话绑定到指定模型 profile。传 null 表示跟随全局默认模型。
   setSessionProfile: (id: string, profileId: string | null) => void
+  // 设置某个对话的推理强度覆盖；传 null 恢复「跟随模型配置」。
+  setSessionReasoningEffort: (id: string, effort: ReasoningEffort | null) => void
   
   openSessionTab: (id: string) => void
   
   closeSessionTab: (id: string) => void
   setLeanMode: (v: boolean) => void
+  // 设置新对话的推理强度预设（首页下拉）；传 null 恢复「跟随模型」。
+  setNewSessionReasoningEffort: (v: ReasoningEffort | null) => void
   revert: () => Promise<void>
   refreshActiveProfile: () => Promise<void>
   sendMessage: (text: string, attachments?: ContextAttachment[], images?: ImageAttachment[]) => Promise<void>
@@ -1148,17 +1176,55 @@ export const useAgentStore = create<AgentState>((set, get) => {
     }
   }
 
-  
   // 确保后端引擎已加载该会话（含文件变更快照）。重启后首次撤销/取消撤销前必须调用，
   // 否则后端 fileChangeHistory 为空，会返回 not_found。
-  const ensureSessionHydrated = async (sessionId: string): Promise<void> => {
-    if (hydratedMain.has(sessionId)) return
-    hydratedMain.add(sessionId)
-    try {
-      await window.lc.aiLoadSession(sessionId)
-    } catch {
-      hydratedMain.delete(sessionId)
+  // 启动时被跳过消息加载的会话，也在这里一并把渲染端可用的消息补齐。
+  // 返回 true 表示消息已就位。
+  const ensureSessionHydrated = async (sessionId: string): Promise<boolean> => {
+    if (hydratedMain.has(sessionId) && !unloadedMessages.has(sessionId)) return true
+    const inflight = hydrating.get(sessionId)
+    if (inflight) return inflight
+    const needsMessages = unloadedMessages.has(sessionId)
+    if (needsMessages) {
+      set((s) => ({ sessionMessagesLoading: { ...s.sessionMessagesLoading, [sessionId]: true } }))
     }
+    const task = (async () => {
+      try {
+        const persisted = await window.lc.aiLoadSession(sessionId)
+        hydratedMain.add(sessionId)
+        if (!unloadedMessages.has(sessionId)) return true
+        unloadedMessages.delete(sessionId)
+        const msgs = recoverPersistedMessages(
+          (persisted?.messages as ChatMessageView[]) ?? [],
+          persisted?.inProgress
+        )
+        const tasks = persisted?.tasks ?? []
+        const tokenUsage = persisted?.tokenUsage ?? null
+        set((s) => ({
+          sessionMessages: { ...s.sessionMessages, [sessionId]: msgs },
+          sessionTasks: { ...s.sessionTasks, [sessionId]: tasks },
+          sessionTokenUsage: { ...s.sessionTokenUsage, [sessionId]: tokenUsage },
+          ...(s.currentSessionId === sessionId
+            ? { messages: msgs, tasks, lastTokenUsage: tokenUsage }
+            : {})
+        }))
+        return true
+      } catch {
+        hydratedMain.delete(sessionId)
+        return false
+      } finally {
+        hydrating.delete(sessionId)
+        if (needsMessages) {
+          set((s) => {
+            const next = { ...s.sessionMessagesLoading }
+            delete next[sessionId]
+            return { sessionMessagesLoading: next }
+          })
+        }
+      }
+    })()
+    hydrating.set(sessionId, task)
+    return task
   }
 
   const persistCurrent = (): void => {
@@ -1173,6 +1239,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
       workspaceId: meta.cwd ?? null,
       profileId: meta.profileId ?? null,
       archived: meta.archived ?? false,
+      reasoningEffort: meta.reasoningEffort ?? null,
       messages: s.messages,
       history: reconstructHistory(s.messages),
       tasks: s.tasks,
@@ -1187,6 +1254,14 @@ export const useAgentStore = create<AgentState>((set, get) => {
     const s = get()
     const meta = s.sessions.find((m) => m.id === sessionId)
     if (!meta) return
+    // 消息还在磁盘上的会话：先读回来再写，否则改名/归档这类元信息改动会丢，
+    // 也会把空消息写进文件。
+    if (unloadedMessages.has(sessionId)) {
+      void ensureSessionHydrated(sessionId).then((ok) => {
+        if (ok) persistSessionById(sessionId, inProgress)
+      })
+      return
+    }
     const messages = sessionId === s.currentSessionId ? s.messages : s.sessionMessages[sessionId]
     if (!messages || messages.length === 0) return
     const tasks = sessionId === s.currentSessionId ? s.tasks : s.sessionTasks[sessionId] ?? []
@@ -1200,6 +1275,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
       workspaceId: meta.cwd ?? null,
       profileId: meta.profileId ?? null,
       archived: meta.archived ?? false,
+      reasoningEffort: meta.reasoningEffort ?? null,
       messages,
       history: reconstructHistory(messages),
       tasks,
@@ -1246,6 +1322,8 @@ export const useAgentStore = create<AgentState>((set, get) => {
     const sessionId = get().currentSessionId
     turnSessionMap.set(turnId, sessionId)
     turnStartedAt.set(turnId, Date.now())
+    // 旧会话的消息是按需加载的：先补齐再追加本轮气泡，否则后续补齐时会把气泡冲掉。
+    if (unloadedMessages.has(sessionId)) await ensureSessionHydrated(sessionId)
     set((s) => {
       
       const sessions = s.sessions.map((meta) => {
@@ -1275,6 +1353,8 @@ export const useAgentStore = create<AgentState>((set, get) => {
     const sessionCwd = sessionMeta?.cwd ?? null
     // 对话绑定的模型；不传则由主进程回退到全局默认模型。
     const sessionProfileId = sessionMeta?.profileId ?? null
+    // 对话级推理强度覆盖；不传则用模型配置里的值。
+    const sessionReasoningEffort = sessionMeta?.reasoningEffort ?? null
     const att =
       options?.attachments && options.attachments.length > 0
         ? options.attachments.filter(
@@ -1293,6 +1373,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
         permissionMode: get().permissionMode,
         leanMode: get().leanMode,
         ...(sessionProfileId ? { profileId: sessionProfileId } : {}),
+        ...(sessionReasoningEffort ? { reasoningEffort: sessionReasoningEffort } : {}),
         ...(options?.resendOfTurnId ? { resendOfTurnId: options.resendOfTurnId } : {}),
         ...(att && att.length > 0 ? { attachments: att } : {}),
         ...(options?.images && options.images.length > 0 ? { images: options.images } : {})
@@ -1574,11 +1655,13 @@ export const useAgentStore = create<AgentState>((set, get) => {
     currentWorkspaceId: null,
     openTabs: [initialSessionId],
     sessionMessages: {},
+    sessionMessagesLoading: {},
     sessionCanRevert: {},
     tasks: [],
     sessionTasks: {},
     permissionMode: initialPreferences.permissionMode,
     leanMode: initialPreferences.leanMode,
+    newSessionReasoningEffort: initialPreferences.newSessionReasoningEffort,
     streaming: false,
     currentTurnId: null,
     currentAssistantId: null,
@@ -1658,6 +1741,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
 
       turnSessionMap.clear()
       persistCurrent()
+      unloadedMessages.clear()
 
 
       const startEmptySession = (): void => {
@@ -1671,12 +1755,14 @@ export const useAgentStore = create<AgentState>((set, get) => {
               createdAt: Date.now(),
               updatedAt: Date.now(),
               cwd: get().currentWorkspaceId,
-              profileId: get().activeProfile?.id ?? null
+              profileId: get().activeProfile?.id ?? null,
+              reasoningEffort: get().newSessionReasoningEffort ?? null
             }
           ],
           openTabs: [id],
           currentSessionId: id,
           sessionMessages: {},
+          sessionMessagesLoading: {},
           sessionCanRevert: {},
           sessionTasks: {},
           sessionStreaming: {},
@@ -1714,12 +1800,18 @@ export const useAgentStore = create<AgentState>((set, get) => {
         updatedAt: p.updatedAt,
         cwd: p.workspaceId ?? null,
         profileId: p.profileId ?? null,
+        reasoningEffort: p.reasoningEffort ?? null,
         archived: p.archived ?? false
       }))
       const sessionMessages: Record<string, ChatMessageView[]> = {}
       const sessionTasks: Record<string, AgentTask[]> = {}
       const sessionTokenUsage: Record<string, TokenUsage | null> = {}
       for (const p of persisted) {
+        if (p.metaOnly) {
+          // 消息体还在磁盘上，等用户真正打开这个会话时再读。
+          unloadedMessages.add(p.id)
+          continue
+        }
         sessionMessages[p.id] = recoverPersistedMessages((p.messages as ChatMessageView[]) ?? [], p.inProgress)
         sessionTasks[p.id] = p.tasks ?? []
         sessionTokenUsage[p.id] = p.tokenUsage ?? null
@@ -1750,6 +1842,19 @@ export const useAgentStore = create<AgentState>((set, get) => {
       })
     },
 
+    hasSessionMessages: (id) => {
+      if (unloadedMessages.has(id)) return true
+      const s = get()
+      const msgs = id === s.currentSessionId ? s.messages : s.sessionMessages[id]
+      return !!msgs && msgs.length > 0
+    },
+
+    getSessionMessages: async (id) => {
+      if (unloadedMessages.has(id)) await ensureSessionHydrated(id)
+      const s = get()
+      return id === s.currentSessionId ? s.messages : (s.sessionMessages[id] ?? [])
+    },
+
     newSession: (cwd) => {
       const id = uuid()
       hydratedMain.add(id)
@@ -1767,7 +1872,9 @@ export const useAgentStore = create<AgentState>((set, get) => {
 
               cwd: cwd === undefined ? s.currentWorkspaceId : cwd,
               // 新对话继承当前全局默认模型，之后可在对话内单独切换而不影响其他对话
-              profileId: s.activeProfile?.id ?? null
+              profileId: s.activeProfile?.id ?? null,
+              // 首页下拉选定的推理强度预设；未选则跟随模型配置
+              reasoningEffort: s.newSessionReasoningEffort ?? null
             }
           ],
           openTabs: [...s.openTabs.filter((t) => t !== id), id],
@@ -1810,6 +1917,8 @@ export const useAgentStore = create<AgentState>((set, get) => {
       })
       // 切回一个已结束（或从未开始）的会话时，补发它自己积压的排队消息。
       flushNextQueued(id)
+      // 启动时没预加载消息的旧会话，切过去时再读盘补齐。
+      if (unloadedMessages.has(id)) void ensureSessionHydrated(id)
     },
 
     deleteSession: (id) => {
@@ -1823,6 +1932,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
       const remainingSessions = s.sessions.filter((m) => m.id !== id)
       const remainingTabs = s.openTabs.filter((tabId) => tabId !== id)
       void window.lc.aiDeleteSession(id)
+      unloadedMessages.delete(id)
 
       const nextSessionMessages = { ...stashed.sessionMessages }
       delete nextSessionMessages[id]
@@ -1898,6 +2008,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
         lastTokenUsage: nextSessionTokenUsage[nextId] ?? null,
         lastUserText: null
       })
+      if (unloadedMessages.has(nextId)) void ensureSessionHydrated(nextId)
     },
 
     openSessionTab: (id) => {
@@ -1936,6 +2047,15 @@ export const useAgentStore = create<AgentState>((set, get) => {
       })
       // 空会话按设计不落盘（persistSessionById 跳过无消息会话，避免产生空文件），
       // 此时选择仅存于内存，首轮发送时随会话一起写入；这与空会话本身不持久化一致。
+      persistSessionById(id)
+    },
+
+    setSessionReasoningEffort: (id, effort) => {
+      const s = get()
+      if (!s.sessions.some((m) => m.id === id)) return
+      set({
+        sessions: s.sessions.map((m) => (m.id === id ? { ...m, reasoningEffort: effort } : m))
+      })
       persistSessionById(id)
     },
 
@@ -1983,6 +2103,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
           lastTokenUsage: stashed.sessionTokenUsage[nextId] ?? null,
           lastUserText: null
         })
+        if (unloadedMessages.has(nextId)) void ensureSessionHydrated(nextId)
       } else {
         set({ openTabs: remaining })
       }
@@ -1993,6 +2114,11 @@ export const useAgentStore = create<AgentState>((set, get) => {
       saveAgentPreferences({ leanMode: v })
       // 精简模式与越狱模式二选一：开启精简模式时自动关闭越狱模式。
       if (v) void window.lc.aiSaveAgentSettings?.({ jailbreakMode: false }).catch(() => {})
+    },
+
+    setNewSessionReasoningEffort: (v) => {
+      set({ newSessionReasoningEffort: v })
+      saveAgentPreferences({ newSessionReasoningEffort: v })
     },
 
     revert: async () => {

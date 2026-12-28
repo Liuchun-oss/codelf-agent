@@ -85,6 +85,7 @@ import {
   saveSession,
   deleteSessionFile
 } from '../agent/orchestrator/sessionPersistence'
+import { HISTORY_PRELOAD_MESSAGE_LIMIT } from '@shared/agentTypes'
 import { readRecentAudit, type AuditEntry } from '../agent/orchestrator/audit'
 import { readRecentDebugEvents, type DebugEventRecord } from '../agent/orchestrator/debugLog'
 import { queryUsageStats } from '../agent/orchestrator/usageLogStore'
@@ -251,8 +252,10 @@ export function registerAiIpc(): void {
   })
 
   
+  // 列表保留全部会话，但启动时只为最新若干个带上消息体：全部会话文件读齐可达数百 MB，
+  // 是启动卡死/闪退的主因。更早的会话消息由渲染端在首次打开时调 aiLoadSession 按需读盘。
   ipcMain.handle('ai:listSessions', async (_e, workspaceId?: string | null): Promise<PersistedSession[]> =>
-    listSessions(workspaceId)
+    listSessions(workspaceId, HISTORY_PRELOAD_MESSAGE_LIMIT)
   )
 
   ipcMain.handle('ai:saveSession', async (_e, session: PersistedSession): Promise<boolean> => {
@@ -511,7 +514,12 @@ export function registerAiIpc(): void {
       hasZhipuKey,
       hasIqsKey,
       hasBraveKey,
-      effectiveProvider: resolveWebSearchProvider(settings.provider, { hasZhipuKey, hasIqsKey, hasBraveKey })
+      effectiveProvider: resolveWebSearchProvider(settings.provider, {
+        hasZhipuKey,
+        hasIqsKey,
+        hasBraveKey,
+        searxngBaseUrl: settings.searxngBaseUrl
+      })
     }
   }
 

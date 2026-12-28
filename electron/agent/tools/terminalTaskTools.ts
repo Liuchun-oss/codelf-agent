@@ -8,6 +8,7 @@ import {
 } from '../../services/backgroundTerminalTasks'
 import { resolveAnyPath } from './paths'
 import { tailOutput } from './outputTail'
+import { spillNotice } from './resultStorage'
 import type { Tool, ToolResult } from './types'
 import {
   READ_TERMINAL_TASK_DESCRIPTION,
@@ -59,6 +60,10 @@ function formatTask(task: BackgroundTerminalTask): ToolResult {
   if (task.error) parts.push(`error: ${task.error}`)
   if (stderr.text.trim()) parts.push(`stderr:\n${stderr.text.trim()}`)
   parts.push(`stdout:\n${stdout.text || '(空)'}`)
+  if (stdout.truncated) {
+    const notice = spillNotice(task.stdout, `${task.id}-stdout`)
+    if (notice) parts.push(notice)
+  }
   return { content: parts.join('\n'), isError: task.status === 'error', truncated: task.truncated || stdout.truncated || stderr.truncated }
 }
 

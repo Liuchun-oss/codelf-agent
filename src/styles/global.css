@@ -1670,6 +1670,24 @@ body.resizing-x .sidebar-dock {
   border-width: 0 1.5px 1.5px 0;
   transform: rotate(45deg);
 }
+.agent-composer-reasoning {
+  position: relative;
+  min-width: 0;
+}
+/* 复用模型下拉的外观，只收窄尺寸：触发器与菜单都与模型切换器保持同一套样式 */
+.agent-composer-reasoning .agent-composer-model-trigger {
+  height: 26px;
+  min-width: 0;
+  max-width: 210px;
+  gap: 6px;
+  padding: 0 8px 0 9px;
+  font-size: 11px;
+}
+.agent-composer-reasoning .agent-composer-model-menu {
+  min-width: 190px;
+  max-width: min(240px, calc(100vw - 40px));
+  max-height: 200px;
+}
 .agent-composer-box {
   position: relative;
   border: 2px solid var(--border);

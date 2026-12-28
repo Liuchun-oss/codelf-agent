@@ -1,8 +1,9 @@
 import { app } from 'electron'
-import { readFileSync, writeFileSync, renameSync, rmSync, existsSync, mkdirSync, readdirSync } from 'fs'
+import { readFileSync, writeFileSync, renameSync, rmSync, existsSync, mkdirSync, readdirSync, openSync, readSync, closeSync } from 'fs'
 import { join } from 'path'
 import { randomBytes } from 'crypto'
-import type { AgentTask, ContentReplacementRecord, PersistedSession, PersistedChatMessage, PersistedFileChange, PersistedSessionInProgress, TokenUsage } from '@shared/agentTypes'
+import type { AgentTask, ContentReplacementRecord, PersistedSession, PersistedChatMessage, PersistedFileChange, PersistedSessionInProgress, ReasoningEffort, TokenUsage } from '@shared/agentTypes'
+import { isReasoningEffort } from '@shared/reasoningEffort'
 
 
 
@@ -36,6 +37,7 @@ function serialize(session: PersistedSession): string {
       workspaceId: session.workspaceId ?? null,
       profileId: session.profileId ?? null,
       archived: session.archived ?? false,
+      reasoningEffort: session.reasoningEffort ?? null,
       tokenUsage: session.tokenUsage ?? null,
       inProgress: session.inProgress ?? null
     })
@@ -124,6 +126,64 @@ function parseInProgress(value: unknown): PersistedSessionInProgress | null {
   return { turnId: p.turnId, startedAt: p.startedAt, lastEventAt: p.lastEventAt, reason }
 }
 
+interface SessionMetaLine {
+  id: string
+  title: string
+  createdAt: number
+  updatedAt: number
+  workspaceId: string | null
+  profileId: string | null
+  archived: boolean
+  reasoningEffort: ReasoningEffort | null
+  tokenUsage: TokenUsage | null
+  inProgress: PersistedSessionInProgress | null
+}
+
+
+function parseMetaLine(obj: Record<string, unknown>): SessionMetaLine | null {
+  if (obj.t !== 'meta' || typeof obj.id !== 'string') return null
+  return {
+    id: obj.id,
+    title: typeof obj.title === 'string' ? obj.title : '新对话',
+    createdAt: typeof obj.createdAt === 'number' ? obj.createdAt : Date.now(),
+    updatedAt: typeof obj.updatedAt === 'number' ? obj.updatedAt : Date.now(),
+    workspaceId: typeof obj.workspaceId === 'string' ? obj.workspaceId : null,
+    profileId: typeof obj.profileId === 'string' && obj.profileId ? obj.profileId : null,
+    archived: obj.archived === true,
+    reasoningEffort: isReasoningEffort(obj.reasoningEffort) ? obj.reasoningEffort : null,
+    tokenUsage:
+      obj.tokenUsage && typeof obj.tokenUsage === 'object'
+        ? (obj.tokenUsage as TokenUsage)
+        : null,
+    inProgress: parseInProgress(obj.inProgress)
+  }
+}
+
+
+// 只读文件首行（meta）取排序用的元信息：单份会话文件可达数十 MB，
+// 为了排序而完整解析全部会话会让启动卡死。
+function readSessionMeta(id: string): SessionMetaLine | null {
+  if (!isSafeId(id)) return null
+  const file = sessionFile(id)
+  let fd: number | undefined
+  try {
+    fd = openSync(file, 'r')
+    const buf = Buffer.alloc(64 * 1024)
+    const read = readSync(fd, buf, 0, buf.length, 0)
+    if (read <= 0) return null
+    const text = buf.subarray(0, read).toString('utf8')
+    const nl = text.indexOf('\n')
+    const line = nl >= 0 ? text.slice(0, nl) : text
+    const obj = JSON.parse(line) as Record<string, unknown>
+    return parseMetaLine(obj)
+  } catch {
+    return null
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+}
+
+
 function parseFile(raw: string): PersistedSession | null {
   const messages: unknown[] = []
   const history: PersistedChatMessage[] = []
@@ -131,7 +191,7 @@ function parseFile(raw: string): PersistedSession | null {
   const replacementRecords: ContentReplacementRecord[] = []
   const discoveredDeferredTools: string[] = []
   const fileChanges: PersistedFileChange[] = []
-  let meta: { id: string; title: string; createdAt: number; updatedAt: number; workspaceId: string | null; profileId: string | null; archived: boolean; tokenUsage: TokenUsage | null; inProgress: PersistedSessionInProgress | null } | null = null
+  let meta: SessionMetaLine | null = null
   for (const line of raw.split(/\r?\n/)) {
     if (!line.trim()) continue
     let obj: Record<string, unknown>
@@ -141,20 +201,8 @@ function parseFile(raw: string): PersistedSession | null {
       continue
     }
     if (obj.t === 'meta' && typeof obj.id === 'string') {
-      meta = {
-        id: obj.id,
-        title: typeof obj.title === 'string' ? obj.title : '新对话',
-        createdAt: typeof obj.createdAt === 'number' ? obj.createdAt : Date.now(),
-        updatedAt: typeof obj.updatedAt === 'number' ? obj.updatedAt : Date.now(),
-        workspaceId: typeof obj.workspaceId === 'string' ? obj.workspaceId : null,
-        profileId: typeof obj.profileId === 'string' && obj.profileId ? obj.profileId : null,
-        archived: obj.archived === true,
-        tokenUsage:
-          obj.tokenUsage && typeof obj.tokenUsage === 'object'
-            ? (obj.tokenUsage as TokenUsage)
-            : null,
-        inProgress: parseInProgress(obj.inProgress)
-      }
+      const parsedMeta = parseMetaLine(obj)
+      if (parsedMeta) meta = parsedMeta
     } else if (obj.t === 'msg' && 'm' in obj) {
       messages.push(obj.m)
     } else if (obj.t === 'hist' && obj.m && typeof obj.m === 'object') {
@@ -190,7 +238,10 @@ export function loadSession(id: string): PersistedSession | null {
 }
 
 
-export function listSessions(workspaceId?: string | null): PersistedSession[] {
+export function listSessions(
+  workspaceId?: string | null,
+  preloadMessageLimit?: number
+): PersistedSession[] {
   const dir = sessionsDir()
   let files: string[]
   try {
@@ -198,19 +249,55 @@ export function listSessions(workspaceId?: string | null): PersistedSession[] {
   } catch {
     return []
   }
-  const out: PersistedSession[] = []
-  for (const f of files) {
-    const id = f.slice(0, -'.jsonl'.length)
-    const s = loadSession(id)
-    if (!s) continue
-    
-    if (workspaceId !== undefined) {
-      const sessionWs = s.workspaceId ?? null
-      if (sessionWs !== (workspaceId ?? null)) continue
+
+  // 不带 preloadMessageLimit：全部会话都完整解析（记忆回填、list_conversations 等按需调用方）。
+  if (preloadMessageLimit === undefined) {
+    const all: PersistedSession[] = []
+    for (const f of files) {
+      const id = f.slice(0, -'.jsonl'.length)
+      const s = loadSession(id)
+      if (!s) continue
+      if (workspaceId !== undefined) {
+        const sessionWs = s.workspaceId ?? null
+        if (sessionWs !== (workspaceId ?? null)) continue
+      }
+      all.push(s)
     }
-    out.push(s)
+    return all.sort((a, b) => b.updatedAt - a.updatedAt)
   }
-  return out.sort((a, b) => b.updatedAt - a.updatedAt)
+
+  // 带 preloadMessageLimit：列表仍然包含全部会话（只读首行 meta，开销可忽略），
+  // 但只有最新的 preloadMessageLimit 个带消息体，其余标记 metaOnly 由调用方按需加载。
+  const metas: SessionMetaLine[] = []
+  for (const f of files) {
+    const meta = readSessionMeta(f.slice(0, -'.jsonl'.length))
+    if (!meta) continue
+    if (workspaceId !== undefined && (meta.workspaceId ?? null) !== (workspaceId ?? null)) continue
+    metas.push(meta)
+  }
+  metas.sort((a, b) => b.updatedAt - a.updatedAt)
+  const out: PersistedSession[] = []
+  for (let i = 0; i < metas.length; i++) {
+    const meta = metas[i]
+    if (i < preloadMessageLimit) {
+      const s = loadSession(meta.id)
+      if (s) {
+        out.push(s)
+        continue
+      }
+    }
+    out.push({
+      ...meta,
+      messages: [],
+      history: [],
+      tasks: [],
+      replacementRecords: [],
+      discoveredDeferredTools: [],
+      fileChanges: [],
+      metaOnly: true
+    })
+  }
+  return out
 }
 
 

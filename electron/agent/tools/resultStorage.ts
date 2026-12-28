@@ -72,6 +72,32 @@ function applyCachedReplacement(result: ToolResult, replacement: string): ToolRe
   }
 }
 
+// 终端类工具在返回前就把输出裁成了末尾若干行（见 outputTail），被裁掉的前文随局部变量
+// 一起消失，模型想"继续看"只能重跑命令。这里把完整输出落盘，让模型按路径用 read_file 的
+// offset/limit 真正分页续读。
+export function spillFullOutput(text: string, id: string): string | null {
+  if (!text) return null
+  try {
+    const dir = join(tmpdir(), tmpName('tool-results'))
+    mkdirSync(dir, { recursive: true })
+    const safeId = id.replace(/[^a-zA-Z0-9_.-]/g, '_') || randomUUID()
+    const filePath = join(dir, `${safeId}.txt`)
+    writeFileSync(filePath, text, 'utf8')
+    return filePath
+  } catch {
+    return null
+  }
+}
+
+// 落盘并把「在哪、多大、怎么翻页」以一行提示交给模型。
+export function spillNotice(fullText: string, id: string, label = 'stdout'): string | null {
+  const filePath = spillFullOutput(fullText, id)
+  if (!filePath) return null
+  const lines = fullText.split('\n').length
+  const size = formatBytes(Buffer.byteLength(fullText, 'utf8'))
+  return `（${label} 完整输出共 ${lines} 行 / ${size}，已保存到：${filePath}。要看被截断的前文，用 read_file 搭配 offset/limit 分页读取该文件，不要重跑命令。）`
+}
+
 function externalizeToolResult(result: ToolResult, bytes: number, id?: string): ToolResult {
   const dir = join(tmpdir(), tmpName('tool-results'))
   mkdirSync(dir, { recursive: true })

@@ -48,7 +48,12 @@ function statusLabel(tool: ChatMessageView): string {
   if (tool.toolStatus === 'background' || tool.toolStatus === 'deferred') return tool.toolProgress?.at(-1) ?? '后台执行中'
   if (tool.toolStatus === 'running') return tool.toolProgress?.at(-1) ?? '运行中'
   if (tool.toolStatus === 'error') return '失败'
-  if (typeof tool.toolDurationMs === 'number') return `${Math.max(0, Math.round(tool.toolDurationMs))}ms`
+  if (typeof tool.toolDurationMs === 'number') {
+    const ms = Math.max(0, tool.toolDurationMs)
+    // Sleep 的耗时天然是秒级，毫秒读数对用户没有信息量。
+    if (tool.toolName === 'Sleep') return `${Number((ms / 1000).toFixed(1))}s`
+    return `${Math.round(ms)}ms`
+  }
   return '完成'
 }
 

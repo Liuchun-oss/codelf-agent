@@ -3,6 +3,7 @@ import { runCommand } from '../../services/headlessTerminal'
 import { resolveAnyPath } from './paths'
 import { createTerminalStreamer } from './terminalStream'
 import { tailOutput } from './outputTail'
+import { spillNotice } from './resultStorage'
 import type { Tool, ToolResult } from './types'
 import { POWERSHELL_DESCRIPTION, POWERSHELL_NAME } from '../prompts/tools/powerShell'
 
@@ -63,6 +64,10 @@ export const powerShellTool: Tool<PowerShellInput> = {
     parts.push(`exit code: ${res.exitCode ?? 'null'}`)
     if (res.stderr.trim()) parts.push(`stderr:\n${res.stderr.trim()}`)
     parts.push(`stdout:\n${stdout.text || '(空)'}`)
+    if (stdout.truncated) {
+      const notice = spillNotice(res.stdout, `${ctx.toolCallId ?? 'powershell'}-stdout`)
+      if (notice) parts.push(notice)
+    }
 
     return {
       content: parts.join('\n'),

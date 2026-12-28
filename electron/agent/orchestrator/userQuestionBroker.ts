@@ -1,8 +1,7 @@
 import type { UserQuestionResponse } from '@shared/agentTypes'
 
 // 问答类工具（AskUserQuestion / ask_user）等待用户回复的上限：超时后自动回填，让模型自行决定。
-export const USER_QUESTION_TIMEOUT_MS = 5 * 60 * 1000
-
+// wait 不传 timeoutMs（或传 0）时不设定时器，表示一直等待用户回复。
 interface PendingQuestion {
   resolve: (r: UserQuestionResponse) => void
   timer?: ReturnType<typeof setTimeout>

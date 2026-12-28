@@ -8,7 +8,8 @@ import type {
 import { SettingsGroup, SettingsRow, SettingsSwitch } from './SettingsRow'
 
 const PROVIDER_OPTIONS: { value: WebSearchProvider; label: string }[] = [
-  { value: 'auto', label: '自动（智谱 → 阿里云 IQS → Brave → DuckDuckGo）' },
+  { value: 'auto', label: '自动（自建 SearXNG → 智谱 → 阿里云 IQS → Brave → DuckDuckGo）' },
+  { value: 'searxng', label: '自建 SearXNG（无需 Key）' },
   { value: 'zhipu', label: '智谱 Web Search' },
   { value: 'aliyun-iqs', label: '阿里云 IQS' },
   { value: 'brave', label: 'Brave Search' },
@@ -26,6 +27,7 @@ const PROVIDER_LABEL: Record<Exclude<WebSearchProvider, 'auto'>, string> = {
   zhipu: '智谱 Web Search',
   'aliyun-iqs': '阿里云 IQS',
   brave: 'Brave Search',
+  searxng: '自建 SearXNG',
   duckduckgo: 'DuckDuckGo'
 }
 
@@ -35,10 +37,12 @@ export default function WebSearchSettingsSection(): JSX.Element {
   const [iqsKeyInput, setIqsKeyInput] = useState('')
   const [braveKeyInput, setBraveKeyInput] = useState('')
   const [zhipuKeyInput, setZhipuKeyInput] = useState('')
+  const [searxngInput, setSearxngInput] = useState('')
 
   const load = useCallback(async (): Promise<void> => {
     const s = await window.lc.aiGetWebSearchSettings()
     setSettings(s)
+    setSearxngInput(s.searxngBaseUrl)
   }, [])
 
   useEffect(() => {
@@ -218,6 +222,41 @@ export default function WebSearchSettingsSection(): JSX.Element {
           </button>
           <button type="button" className="btn" disabled={saving || !braveKeyInput} onClick={() => void saveBraveKey()}>
             保存 Key
+          </button>
+        </div>
+      </SettingsGroup>
+
+      <SettingsGroup label="自建 SearXNG">
+        <SettingsRow
+          title="实例地址"
+          description="自建 SearXNG 的根地址（如 https://codelf.top/searx），需在 settings.yml 的 search.formats 里开启 json。留空则不启用该后端。"
+          stacked
+          control={
+            <input
+              type="text"
+              placeholder="https://your-host/searx"
+              disabled={saving}
+              value={searxngInput}
+              onChange={(e) => setSearxngInput(e.target.value)}
+              onBlur={() => {
+                if (searxngInput.trim().replace(/\/+$/, '') === settings.searxngBaseUrl) return
+                void save({ searxngBaseUrl: searxngInput })
+              }}
+            />
+          }
+        />
+        <div className="settings-actions">
+          <span className="settings-actions-msg">{settings.searxngBaseUrl ? '已配置' : '未配置'}</span>
+          <button
+            type="button"
+            className="btn-secondary"
+            disabled={saving || !settings.searxngBaseUrl}
+            onClick={() => {
+              setSearxngInput('')
+              void save({ searxngBaseUrl: '' })
+            }}
+          >
+            清除地址
           </button>
         </div>
       </SettingsGroup>

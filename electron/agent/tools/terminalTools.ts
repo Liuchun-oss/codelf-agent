@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { runCommand } from '../../services/headlessTerminal'
 import { createTerminalStreamer } from './terminalStream'
 import { tailOutput } from './outputTail'
+import { spillNotice } from './resultStorage'
 import type { Tool, ToolResult } from './types'
 import { TERMINAL_NAME, TERMINAL_DESCRIPTION } from '../prompts/tools/terminal'
 
@@ -52,6 +53,10 @@ export const terminalTool: Tool<TerminalInput> = {
     parts.push(`exit code: ${res.exitCode ?? 'null'}`)
     if (res.stderr.trim()) parts.push(`stderr:\n${res.stderr.trim()}`)
     parts.push(`stdout:\n${stdout.text || '(空)'}`)
+    if (stdout.truncated) {
+      const notice = spillNotice(res.stdout, `${ctx.toolCallId ?? 'terminal'}-stdout`)
+      if (notice) parts.push(notice)
+    }
 
     return {
       content: parts.join('\n'),

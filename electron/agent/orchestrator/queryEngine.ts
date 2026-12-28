@@ -37,6 +37,8 @@ import {
   dirtyConflictReminder,
   permissionDeniedReminder,
   truncatedOutputReminder,
+  terminalTruncatedOutputReminder,
+  isTerminalToolName,
   systemReminder
 } from '../prompts/reminders'
 import { buildUserMessage } from '../context/packer'
@@ -68,14 +70,15 @@ import {
 import { isPathDirty } from '../../services/editorSnapshot'
 import { currentShellName } from '../../services/headlessTerminal'
 import { FileChangeBroker } from './fileChangeBroker'
-import { USER_QUESTION_TIMEOUT_MS, UserQuestionBroker } from './userQuestionBroker'
+import { UserQuestionBroker } from './userQuestionBroker'
 import { TurnCheckpoint } from './checkpoint'
 import { FileChangeHistory } from './fileChangeHistory'
 import { writeTextFile } from '../../services/fsService'
 import { noteAgentWrite } from '../../services/localWriteRegistry'
 import { getAgentBehaviorSettings, getMemorySettings } from '../settings/agentSettingsStore'
 import { buildContextBreakdown } from '../context/contextBreakdown'
-import { lookupModelMetadata, isKimiReasoningModel } from '../providers/modelMetadata'
+import { lookupModelMetadata } from '../providers/modelMetadata'
+import { resolveRequestReasoningEffort } from '@shared/reasoningEffort'
 import { maybeCompactTurns, estimateSystemTokens, estimateToolDefsTokens, guardRequestSize, getRequestGuardLimit, updateEstimateMultiplier, DEFAULT_ESTIMATE_MULTIPLIER } from './compact'
 import { runCheckpointWriter, buildRebuildInjection } from '../memory/writer'
 import { detectTaskCompletion, buildNoteReminder, isMemoryWorthyTurn } from './taskCompletionDetector'
@@ -931,6 +934,13 @@ export class QueryEngine {
 
     yield { type: 'turn_start', turnId, profileId: profile.id }
 
+    // 推理强度：本轮临时覆盖（输入框下拉）优先于模型配置值；模型不支持时不下发任何参数。
+    const requestReasoningEffort = resolveRequestReasoningEffort(
+      profile.kind,
+      profile.model,
+      payload.reasoningEffort ?? profile.reasoningEffort
+    )
+
     // 连接 MCP server 并把其工具同步进 registry（失败不影响本轮对话）。
     try {
       await ensureMcpReady(this.registry, effectiveWorkspaceRoot)
@@ -1180,6 +1190,12 @@ export class QueryEngine {
     this.registry.syncRedteamTools(jailbreakOn && behavior.redTeamEnabled)
     const maxToolSteps = behavior.maxToolSteps
     const maxTurnDurationMs = behavior.maxTurnDurationMs
+    // 0 = 不限时，一直等用户回答。
+    const questionTimeoutMs = behavior.userQuestionTimeoutMs
+    const questionTimeoutLabel =
+      questionTimeoutMs >= 60_000
+        ? `${Math.round(questionTimeoutMs / 60_000)} 分钟`
+        : `${Math.max(1, Math.round(questionTimeoutMs / 1000))} 秒`
     const acceptEdits = payload.permissionMode === 'acceptEdits'
     const dirtySet = new Set(
       (payload.editorContext?.dirtyPaths ?? []).map((p) => p.replace(/\\/g, '/').toLowerCase())
@@ -1497,10 +1513,7 @@ export class QueryEngine {
                   ...(profile.kind === 'deepseek' && profile.thinkingMode
                     ? { thinking: { type: profile.thinkingMode } }
                     : {}),
-                  ...((profile.kind === 'deepseek' || isKimiReasoningModel(profile.model)) &&
-                  profile.reasoningEffort
-                    ? { reasoningEffort: profile.reasoningEffort }
-                    : {}),
+                  ...(requestReasoningEffort ? { reasoningEffort: requestReasoningEffort } : {}),
                   ...(profile.imageGeneration ? { imageGeneration: true } : {})
                 },
                 signal
@@ -1990,7 +2003,7 @@ export class QueryEngine {
               question: parsed.data.questions.map((q) => q.question).join('\n'),
               structuredQuestions: parsed.data.questions
             }
-            const response = await this.userQuestionBroker.wait(requestId, signal, USER_QUESTION_TIMEOUT_MS)
+            const response = await this.userQuestionBroker.wait(requestId, signal, questionTimeoutMs)
             yield {
               type: 'user_question_resolved',
               turnId,
@@ -2013,7 +2026,7 @@ export class QueryEngine {
               .join(', ')
             results.set(c.id, {
               content: response.timedOut
-                ? '用户超过 5 分钟未回复（用户暂时离开）。请自行决定选项并继续执行，不要再询问用户。'
+                ? `用户超过 ${questionTimeoutLabel}未回复（用户暂时离开）。请自行决定选项并继续执行，不要再询问用户。`
                 : response.cancelled
                   ? '用户取消了回答（user_question_cancelled）'
                   : `User has answered your questions: ${answersText || response.answer}. You can now continue with the user's answers in mind.`,
@@ -2036,7 +2049,7 @@ export class QueryEngine {
               question: parsed.data.question,
               suggestions: parsed.data.suggestions
             }
-            const response = await this.userQuestionBroker.wait(requestId, signal, USER_QUESTION_TIMEOUT_MS)
+            const response = await this.userQuestionBroker.wait(requestId, signal, questionTimeoutMs)
             yield {
               type: 'user_question_resolved',
               turnId,
@@ -2047,7 +2060,7 @@ export class QueryEngine {
             }
             results.set(c.id, {
               content: response.timedOut
-                ? '用户超过 5 分钟未回复（用户暂时离开）。请自行决定并继续执行，不要再询问用户。'
+                ? `用户超过 ${questionTimeoutLabel}未回复（用户暂时离开）。请自行决定并继续执行，不要再询问用户。`
                 : response.cancelled
                   ? '用户取消了回答（user_question_cancelled）'
                   : `用户回答：${response.answer}`,
@@ -2281,7 +2294,7 @@ export class QueryEngine {
             status: r.isError ? 'error' : 'completed'
           }
           const toolContent = r.truncated
-            ? `${r.content}\n\n${truncatedOutputReminder()}`
+            ? `${r.content}\n\n${isTerminalToolName(c.name) ? terminalTruncatedOutputReminder() : truncatedOutputReminder()}`
             : r.content
           const toolMsg: ChatMessage = { role: 'tool', toolCallId: c.id, content: toolContent }
           // 工具产出的图片仅在模型支持视觉时附带，否则保留文本占位。

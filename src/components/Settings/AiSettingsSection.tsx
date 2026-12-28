@@ -3,9 +3,11 @@ import type {
   ProviderKind,
   ProviderProfileSummary,
   ProfileDraft,
+  ReasoningEffort,
   TestConnectionResult,
   TestImageGenResult
 } from '@shared/agentTypes'
+import { REASONING_EFFORT_LABELS, REASONING_EFFORT_LEVELS, supportsReasoningEffort } from '@shared/reasoningEffort'
 import { useAgentStore } from '@/stores/agentStore'
 import { SettingsGroup, SettingsRow, SettingsSwitch } from './SettingsRow'
 import UsageStatsModal from './UsageStatsModal'
@@ -43,14 +45,9 @@ interface DraftForm {
   azureDeployment: string
   azureApiVersion: string
   thinkingMode: boolean
-  reasoningEffort: 'low' | 'high' | 'max'
+  reasoningEffort: ReasoningEffort
   fimEnabled: boolean
   imageGeneration: boolean
-}
-
-// Kimi K3：openai-compatible 类型下模型名以 kimi-k3 开头，支持顶层 reasoning_effort。
-function isKimiK3Model(model: string): boolean {
-  return /^kimi-k3/i.test(model.trim())
 }
 
 function blankDraft(): DraftForm {
@@ -122,9 +119,11 @@ function buildDraft(f: DraftForm, includeTypedKey: boolean): ProfileDraft {
     azureApiVersion: f.kind === 'azure-openai' ? f.azureApiVersion.trim() || undefined : undefined,
     thinkingMode: f.kind === 'deepseek' ? (f.thinkingMode ? 'enabled' : 'disabled') : undefined,
     reasoningEffort:
-      f.kind === 'deepseek' && f.thinkingMode
-        ? f.reasoningEffort
-        : isKimiK3Model(f.model)
+      f.kind === 'deepseek'
+        ? f.thinkingMode
+          ? f.reasoningEffort
+          : undefined
+        : supportsReasoningEffort(f.kind, f.model)
           ? f.reasoningEffort
           : undefined,
     fimEnabled: f.kind === 'deepseek' ? f.fimEnabled : undefined,
@@ -556,10 +555,13 @@ export default function AiSettingsSection(): JSX.Element {
               <select
                 value={form.reasoningEffort}
                 disabled={!form.thinkingMode}
-                onChange={(e) => patch({ reasoningEffort: e.target.value as 'low' | 'high' | 'max' })}
+                onChange={(e) => patch({ reasoningEffort: e.target.value as ReasoningEffort })}
               >
-                <option value="high">high</option>
-                <option value="max">max</option>
+                {REASONING_EFFORT_LEVELS.map((level) => (
+                  <option key={level} value={level}>
+                    {REASONING_EFFORT_LABELS[level]}
+                  </option>
+                ))}
               </select>
             }
           />
@@ -576,19 +578,25 @@ export default function AiSettingsSection(): JSX.Element {
         </SettingsGroup>
       )}
 
-      {form.kind !== 'deepseek' && isKimiK3Model(form.model) && (
-        <SettingsGroup label="Kimi K3 推理">
+      {form.kind !== 'deepseek' && supportsReasoningEffort(form.kind, form.model) && (
+        <SettingsGroup label="推理强度">
           <SettingsRow
-            title="推理强度 (reasoning_effort)"
-            description="Kimi K3 始终思考，通过顶层 reasoning_effort 控制强度。默认 max。切换档位会破坏前缀缓存命中。"
+            title="推理强度"
+            description={
+              form.kind === 'anthropic'
+                ? 'Claude 没有档位，这里会换算成 thinking.budget_tokens 预算（low 2k / medium 8k / high 16k / max 32k，且必须小于 max_tokens）。'
+                : 'OpenAI 系走 reasoning_effort（没有 max，选 max 时按 high 发）；Kimi K3 没有 medium（选 medium 时按 high 发）。切换档位会破坏前缀缓存命中。'
+            }
             control={
               <select
                 value={form.reasoningEffort}
-                onChange={(e) => patch({ reasoningEffort: e.target.value as 'low' | 'high' | 'max' })}
+                onChange={(e) => patch({ reasoningEffort: e.target.value as ReasoningEffort })}
               >
-                <option value="low">low</option>
-                <option value="high">high</option>
-                <option value="max">max</option>
+                {REASONING_EFFORT_LEVELS.map((level) => (
+                  <option key={level} value={level}>
+                    {REASONING_EFFORT_LABELS[level]}
+                  </option>
+                ))}
               </select>
             }
           />

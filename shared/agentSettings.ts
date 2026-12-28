@@ -7,6 +7,10 @@ export interface AgentBehaviorSettings {
   
   maxTurnDurationMs: number
   
+  // 问答工具（AskUserQuestion / ask_user）等待用户回复的超时（毫秒）。
+  // 超时后自动回填「用户暂时离开」，让模型自行决定并继续执行。0 表示一直等待，直到用户回答或手动中断。
+  userQuestionTimeoutMs: number
+  
   acceptEditsAutoApplyDelayMs: number
   
   deferredToolPolicy: DeferredToolPolicySetting
@@ -74,7 +78,7 @@ export function normalizeNetworkSettings(partial: Partial<NetworkSettings>): Net
 
 
 
-export type WebSearchProvider = 'auto' | 'zhipu' | 'aliyun-iqs' | 'brave' | 'duckduckgo'
+export type WebSearchProvider = 'auto' | 'zhipu' | 'aliyun-iqs' | 'brave' | 'searxng' | 'duckduckgo'
 
 
 export type IqsEngineType = 'Generic' | 'GenericAdvanced' | 'LiteAdvanced' | 'Deep'
@@ -90,15 +94,18 @@ export interface WebSearchSettings {
    * 命中时无需在本页额外配置 Key；未命中或调用失败会自动回退到下方按优先级排列的通用后端。
    */
   preferProviderNative: boolean
+  // 自建 SearXNG 实例地址（如 https://codelf.top/searx），需已开启 JSON 输出。留空表示未配置。
+  searxngBaseUrl: string
 }
 
 export const DEFAULT_WEB_SEARCH_SETTINGS: WebSearchSettings = {
   provider: 'auto',
   iqsEngineType: 'Generic',
-  preferProviderNative: true
+  preferProviderNative: true,
+  searxngBaseUrl: ''
 }
 
-const WEB_SEARCH_PROVIDERS: readonly WebSearchProvider[] = ['auto', 'zhipu', 'aliyun-iqs', 'brave', 'duckduckgo']
+const WEB_SEARCH_PROVIDERS: readonly WebSearchProvider[] = ['auto', 'zhipu', 'aliyun-iqs', 'brave', 'searxng', 'duckduckgo']
 const IQS_ENGINE_TYPES: readonly IqsEngineType[] = ['Generic', 'GenericAdvanced', 'LiteAdvanced', 'Deep']
 
 
@@ -113,7 +120,11 @@ export function normalizeWebSearchSettings(partial: Partial<WebSearchSettings>):
     preferProviderNative:
       typeof partial.preferProviderNative === 'boolean'
         ? partial.preferProviderNative
-        : DEFAULT_WEB_SEARCH_SETTINGS.preferProviderNative
+        : DEFAULT_WEB_SEARCH_SETTINGS.preferProviderNative,
+    searxngBaseUrl:
+      typeof partial.searxngBaseUrl === 'string'
+        ? partial.searxngBaseUrl.trim().replace(/\/+$/, '')
+        : DEFAULT_WEB_SEARCH_SETTINGS.searxngBaseUrl
   }
 }
 
@@ -395,6 +406,7 @@ export interface VideoTask {
 export const DEFAULT_AGENT_BEHAVIOR: AgentBehaviorSettings = {
   maxToolSteps: 0,
   maxTurnDurationMs: 0,
+  userQuestionTimeoutMs: 5 * 60 * 1000,
   acceptEditsAutoApplyDelayMs: 3000,
   deferredToolPolicy: 'explicit',
   deferredToolAutoThresholdChars: 18_000,
@@ -412,6 +424,7 @@ export const DEFAULT_AGENT_BEHAVIOR: AgentBehaviorSettings = {
 export const AGENT_BEHAVIOR_BOUNDS = {
   maxToolSteps: { min: 0, max: 200 },
   maxTurnDurationMs: { min: 0, max: 120 * 60 * 1000 },
+  userQuestionTimeoutMs: { min: 0, max: 24 * 60 * 60 * 1000 },
   acceptEditsAutoApplyDelayMs: { min: 0, max: 60_000 },
   deferredToolAutoThresholdChars: { min: 1_000, max: 200_000 },
   knowledgeTopK: { min: 1, max: 20 },
@@ -441,6 +454,12 @@ export function normalizeAgentBehavior(
       b.maxTurnDurationMs.min,
       b.maxTurnDurationMs.max,
       DEFAULT_AGENT_BEHAVIOR.maxTurnDurationMs
+    ),
+    userQuestionTimeoutMs: n(
+      partial.userQuestionTimeoutMs,
+      b.userQuestionTimeoutMs.min,
+      b.userQuestionTimeoutMs.max,
+      DEFAULT_AGENT_BEHAVIOR.userQuestionTimeoutMs
     ),
     acceptEditsAutoApplyDelayMs: n(
       partial.acceptEditsAutoApplyDelayMs,

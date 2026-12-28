@@ -11,6 +11,9 @@ import {
   markEndpointNeutralUa,
   endpointRejectsPromptCacheKey,
   markEndpointRejectsPromptCacheKey,
+  endpointRejectsReasoningEffort,
+  markEndpointRejectsReasoningEffort,
+  isReasoningParamRejectedError,
   NEUTRAL_UA,
   sanitizeToolMessages,
   dropUnsupportedImages,
@@ -188,7 +191,11 @@ function isImageUnsupportedError(e: unknown): boolean {
   if (status !== undefined && status !== 400) return false
   const msg = e instanceof Error ? e.message : typeof e === 'string' ? e : ''
   const lower = msg.toLowerCase()
-  return lower.includes('image_url') || (lower.includes('image') && lower.includes('expected') && lower.includes('text'))
+  return (
+    lower.includes('image_url') ||
+    lower.includes('uploaded an unsupported image') ||
+    (lower.includes('image') && lower.includes('expected') && lower.includes('text'))
+  )
 }
 
 // 剥离所有消息中的图片，避免把 image_url 发给不支持视觉的端点。
@@ -331,7 +338,8 @@ export async function* streamChatViaOpenAI(
   visionState?: { imageUnsupported: boolean },
   opts?: { dropReasoningContent?: boolean },
   uaState?: { neutralUa: boolean; baseUrl?: string },
-  cacheKeyState?: { rejected: boolean; baseUrl?: string }
+  cacheKeyState?: { rejected: boolean; baseUrl?: string },
+  reasoningState?: { rejected: boolean; baseUrl?: string }
 ): AsyncGenerator<StreamChunk, void, unknown> {
   const thinkingEnabled = req.thinking?.type === 'enabled'
   const apiKey = (client as unknown as Record<string, unknown>).apiKey as string
@@ -342,7 +350,8 @@ export async function* streamChatViaOpenAI(
   const doRequest = async (
     messages: ChatMessage[],
     forceNeutralUa: boolean,
-    omitCacheKey: boolean
+    omitCacheKey: boolean,
+    omitReasoning: boolean
   ): Promise<AsyncIterable<OpenAI.Chat.Completions.ChatCompletionChunk>> => {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
@@ -365,7 +374,7 @@ export async function* streamChatViaOpenAI(
     if (req.tools?.length) { body['tools'] = toOpenAITools(req.tools); body['tool_choice'] = 'auto' }
     if (req.promptCacheKey && !omitCacheKey) body['prompt_cache_key'] = req.promptCacheKey
     if (req.thinking) body['thinking'] = req.thinking
-    if (req.reasoningEffort) body['reasoning_effort'] = req.reasoningEffort
+    if (req.reasoningEffort && !omitReasoning) body['reasoning_effort'] = req.reasoningEffort
 
     const resp = await fetch(fetchUrl, {
       method: 'POST',
@@ -394,20 +403,27 @@ export async function* streamChatViaOpenAI(
     messages: ChatMessage[]
   ): Promise<AsyncIterable<OpenAI.Chat.Completions.ChatCompletionChunk>> => {
     const omitCacheKey = cacheKeyState?.rejected ?? false
+    const omitReasoning = reasoningState?.rejected ?? false
     try {
-      return await doRequest(messages, uaState?.neutralUa ?? false, omitCacheKey)
+      return await doRequest(messages, uaState?.neutralUa ?? false, omitCacheKey, omitReasoning)
     } catch (e) {
       // 严格网关不认识 prompt_cache_key（400 UNKNOWN_FIELD）：去掉该字段重试一次，
       // 并记住该端点，后续请求直接不带，避免每轮提问都先吃一次 400。
       if (cacheKeyState && !omitCacheKey && req.promptCacheKey && isPromptCacheKeyRejectedError(e)) {
         cacheKeyState.rejected = true
         if (cacheKeyState.baseUrl) markEndpointRejectsPromptCacheKey(cacheKeyState.baseUrl)
-        return await doRequest(messages, uaState?.neutralUa ?? false, true)
+        return await doRequest(messages, uaState?.neutralUa ?? false, true, omitReasoning)
+      }
+      // 端点不认 reasoning_effort（兼容网关常见）：去掉该字段重试一次并记住该端点。
+      if (reasoningState && !omitReasoning && req.reasoningEffort && isReasoningParamRejectedError(e)) {
+        reasoningState.rejected = true
+        if (reasoningState.baseUrl) markEndpointRejectsReasoningEffort(reasoningState.baseUrl)
+        return await doRequest(messages, uaState?.neutralUa ?? false, omitCacheKey, true)
       }
       if (uaState && !uaState.neutralUa && isForbiddenError(e)) {
         uaState.neutralUa = true
         if (uaState.baseUrl) markEndpointNeutralUa(uaState.baseUrl)
-        return await doRequest(messages, true, omitCacheKey)
+        return await doRequest(messages, true, omitCacheKey, omitReasoning)
       }
       throw e
     }
@@ -592,7 +608,8 @@ export async function* streamChatViaResponses(
   req: ChatRequest,
   signal?: AbortSignal,
   uaState?: { neutralUa: boolean; baseUrl?: string },
-  cacheKeyState?: { rejected: boolean; baseUrl?: string }
+  cacheKeyState?: { rejected: boolean; baseUrl?: string },
+  reasoningState?: { rejected: boolean; baseUrl?: string }
 ): AsyncGenerator<StreamChunk, void, unknown> {
   const apiKey = (client as unknown as Record<string, unknown>).apiKey as string
   const rawBaseUrl = ((client as unknown as Record<string, unknown>)._options as Record<string, unknown> | undefined)
@@ -601,7 +618,8 @@ export async function* streamChatViaResponses(
 
   const doRequest = async (
     forceNeutralUa: boolean,
-    omitCacheKey: boolean
+    omitCacheKey: boolean,
+    omitReasoning: boolean
   ): Promise<ReadableStreamDefaultReader<Uint8Array>> => {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
@@ -618,7 +636,7 @@ export async function* streamChatViaResponses(
     if (typeof req.maxOutputTokens === 'number') body['max_output_tokens'] = clampRequestMaxOutputTokens(req.maxOutputTokens)
     if (typeof req.temperature === 'number') body['temperature'] = req.temperature
     if (req.promptCacheKey && !omitCacheKey) body['prompt_cache_key'] = req.promptCacheKey
-    if (req.reasoningEffort) body['reasoning'] = { effort: req.reasoningEffort }
+    if (req.reasoningEffort && !omitReasoning) body['reasoning'] = { effort: req.reasoningEffort }
 
     const resp = await fetch(fetchUrl, { method: 'POST', headers, body: JSON.stringify(body), signal })
     if (!resp.ok) {
@@ -635,19 +653,25 @@ export async function* streamChatViaResponses(
 
   let reader: ReadableStreamDefaultReader<Uint8Array>
   const omitCacheKey = cacheKeyState?.rejected ?? false
+  const omitReasoning = reasoningState?.rejected ?? false
   try {
-    reader = await doRequest(uaState?.neutralUa ?? false, omitCacheKey)
+    reader = await doRequest(uaState?.neutralUa ?? false, omitCacheKey, omitReasoning)
   } catch (e) {
     // 严格网关不认识 prompt_cache_key（400 UNKNOWN_FIELD）：去掉该字段重试一次，
     // 并记住该端点，后续请求直接不带，避免每轮提问都先吃一次 400。
     if (cacheKeyState && !omitCacheKey && req.promptCacheKey && isPromptCacheKeyRejectedError(e)) {
       cacheKeyState.rejected = true
       if (cacheKeyState.baseUrl) markEndpointRejectsPromptCacheKey(cacheKeyState.baseUrl)
-      try { reader = await doRequest(uaState?.neutralUa ?? false, true) } catch (e2) { throw sdkErrorToProviderError(e2) }
+      try { reader = await doRequest(uaState?.neutralUa ?? false, true, omitReasoning) } catch (e2) { throw sdkErrorToProviderError(e2) }
+    } else if (reasoningState && !omitReasoning && req.reasoningEffort && isReasoningParamRejectedError(e)) {
+      // 端点不认 reasoning 字段：去掉后重试一次并记住该端点。
+      reasoningState.rejected = true
+      if (reasoningState.baseUrl) markEndpointRejectsReasoningEffort(reasoningState.baseUrl)
+      try { reader = await doRequest(uaState?.neutralUa ?? false, omitCacheKey, true) } catch (e2) { throw sdkErrorToProviderError(e2) }
     } else if (uaState && !uaState.neutralUa && isForbiddenError(e)) {
       uaState.neutralUa = true
       if (uaState.baseUrl) markEndpointNeutralUa(uaState.baseUrl)
-      try { reader = await doRequest(true, omitCacheKey) } catch (e2) { throw sdkErrorToProviderError(e2) }
+      try { reader = await doRequest(true, omitCacheKey, omitReasoning) } catch (e2) { throw sdkErrorToProviderError(e2) }
     } else {
       throw sdkErrorToProviderError(e)
     }
@@ -734,6 +758,8 @@ export class OpenAIAdapter extends BaseProviderAdapter {
   protected uaState: { neutralUa: boolean; baseUrl?: string } = { neutralUa: false }
   // 记录该端点是否已被证实拒绝 prompt_cache_key 字段（400 UNKNOWN_FIELD），跨请求保持。
   protected cacheKeyState: { rejected: boolean; baseUrl?: string } = { rejected: false }
+  // 记录该端点是否已被证实不接受 reasoning_effort / reasoning 字段（400），跨请求保持。
+  protected reasoningState: { rejected: boolean; baseUrl?: string } = { rejected: false }
   protected dropReasoningContent = false
 
   constructor(profile: ProviderProfile, apiKey: string | null, opts?: { allowMissingKey?: boolean }) {
@@ -754,14 +780,17 @@ export class OpenAIAdapter extends BaseProviderAdapter {
     // 同理：若该端点此前已被证实拒绝 prompt_cache_key，直接不带该字段。
     this.cacheKeyState.baseUrl = profile.baseUrl
     this.cacheKeyState.rejected = endpointRejectsPromptCacheKey(profile.baseUrl)
+    // 同理：端点此前已被证实不接受推理强度参数，直接不带。
+    this.reasoningState.baseUrl = profile.baseUrl
+    this.reasoningState.rejected = endpointRejectsReasoningEffort(profile.baseUrl)
   }
 
   streamChat(req: ChatRequest, signal?: AbortSignal): AsyncGenerator<StreamChunk, void, unknown> {
     if (req.imageGeneration) {
-      return streamChatViaResponses(this.client, req, signal, this.uaState, this.cacheKeyState)
+      return streamChatViaResponses(this.client, req, signal, this.uaState, this.cacheKeyState, this.reasoningState)
     }
     return streamChatViaOpenAI(this.client, req, signal, this.visionState, {
       dropReasoningContent: this.dropReasoningContent
-    }, this.uaState, this.cacheKeyState)
+    }, this.uaState, this.cacheKeyState, this.reasoningState)
   }
 }
